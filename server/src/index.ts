@@ -23,6 +23,7 @@ import { installMetrics } from './metrics.ts';
 import { loadRoutes } from './routes/load.ts';
 import { startObjectStore } from './object-store.ts';
 import { dmRoutes } from './routes/dm.ts';
+import { groupRoutes } from './routes/groups.ts';
 import { miscRoutes } from './routes/misc.ts';
 import { postRoutes } from './routes/posts.ts';
 import { safetyRoutes } from './routes/safety.ts';
@@ -115,6 +116,7 @@ await app.register(
     await api.register(boardRoutes);
     await api.register(miscRoutes);
     await api.register(dmRoutes);
+    await api.register(groupRoutes);
     await api.register(safetyRoutes);
     await api.register(siteRoutes);
     await api.register(appRoutes);

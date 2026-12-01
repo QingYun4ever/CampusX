@@ -16,44 +16,22 @@ import {
 } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Copy, ImagePlus, MessageSquarePlus, Search, Send, Trash2, Undo2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Copy, ImagePlus, MessageSquarePlus, Search, Send, Trash2, Undo2, Users } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { PlainText } from '../components/PostCard';
 import { useBlockToggle } from '../components/Safety';
 import { emojiText } from '../lib/customEmoji';
 import { Avatar, Empty, Modal, Spinner, toast, Verified } from '../components/ui';
 import { isAndroid } from '../lib/android';
-import { api, type ChatPage, type Conversation, type DmMessage, type DmUser, type Page, type User } from '../lib/api';
+import { api, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { useEscape } from '../lib/escape';
 import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './DmImage';
 import './dm-media.css';
+import { dayKey, dayLabel, hm, listTime } from './chat-time';
+import { GroupChatView, GroupStart, useGroups } from './GroupChat';
 
 /* ---------- 时间显示 ---------- */
-const pad = (n: number) => String(n).padStart(2, '0');
-const hm = (ts: number) => {
-  const d = new Date(ts);
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-const dayKey = (ts: number) => new Date(ts).toDateString();
-function dayLabel(ts: number) {
-  const d = new Date(ts);
-  const today = new Date();
-  const y = new Date(Date.now() - 86400_000);
-  if (d.toDateString() === today.toDateString()) return '今天';
-  if (d.toDateString() === y.toDateString()) return '昨天';
-  return d.getFullYear() === today.getFullYear()
-    ? `${d.getMonth() + 1}月${d.getDate()}日`
-    : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
-}
-function listTime(ts: number) {
-  const d = new Date(ts);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return hm(ts);
-  const days = (now.getTime() - ts) / 86400_000;
-  if (days < 6) return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
-  return d.getFullYear() === now.getFullYear() ? `${d.getMonth() + 1}/${d.getDate()}` : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
-}
 const ONLINE = 5 * 60_000;
 const isOnline = (u: DmUser) => !!u.lastSeenAt && Date.now() - u.lastSeenAt < ONLINE;
 function lastSeen(u: DmUser) {
@@ -132,22 +110,72 @@ function NewChat({ onClose }: { onClose: () => void }) {
   );
 }
 
-function ChatList({ active }: { active?: string }) {
+function GroupItem({ g, active, i }: { g: GroupSummary; active: boolean; i: number }) {
+  const last = g.last;
+  return (
+    <Link to={`/groups/${g.id}`} className={`dm-item ${active ? 'active' : ''}`} style={{ '--i': i } as CSSProperties}>
+      <span className="dm-ava">
+        <span className="group-ava md" aria-hidden>
+          {g.name.slice(0, 1)}
+        </span>
+      </span>
+      <span className="dm-item-main">
+        <span className="dm-item-top">
+          <span className="name">
+            <Users size={14} className="group-icon" aria-label="群聊" />
+            <span className="ellipsis">{g.name}</span>
+          </span>
+          <span className="dm-time">{listTime(g.lastActivityAt)}</span>
+        </span>
+        <span className="dm-item-bottom">
+          <span className="dm-preview">
+            {!last ? (
+              ''
+            ) : last.kind === 'system' ? (
+              <i>{last.content}</i>
+            ) : (
+              <>
+                <span className="dm-you">{last.senderName}：</span>
+                {last.deleted ? <i>消息已撤回</i> : last.blocked ? <i>已拉黑</i> : emojiText(last.content)}
+              </>
+            )}
+          </span>
+          {g.unread > 0 && <span className="dm-unread">{g.unread > 99 ? '99+' : g.unread}</span>}
+        </span>
+      </span>
+    </Link>
+  );
+}
+
+function ChatList({ active, activeGroup }: { active?: string; activeGroup?: number }) {
   const me = useMe();
   const q = useConversations();
+  const groups = useGroups();
   const [filter, setFilter] = useState('');
   const [picking, setPicking] = useState(false);
+  const [grouping, setGrouping] = useState(false);
   const f = filter.trim().toLowerCase();
   const items = (q.data ?? []).filter(
     (c) => !f || c.peer.displayName.toLowerCase().includes(f) || c.peer.username.toLowerCase().includes(f),
   );
+  const groupItems = (groups.data ?? []).filter((g) => !f || g.name.toLowerCase().includes(f));
+  // 私信和群聊按最后活动时间混排
+  const rows = [
+    ...items.map((c) => ({ t: c.last.createdAt, c, g: undefined })),
+    ...groupItems.map((g) => ({ t: g.lastActivityAt, c: undefined, g })),
+  ].sort((a, b) => b.t - a.t);
   return (
     <aside className="dm-list">
       <div className="dm-list-head">
         <h1>私信</h1>
-        <button className="icon-btn" onClick={() => setPicking(true)} aria-label="新的私信" title="新的私信">
-          <MessageSquarePlus size={20} />
-        </button>
+        <span className="dm-list-actions">
+          <button className="icon-btn" onClick={() => setGrouping(true)} aria-label="群聊" title="建群 / 加入群聊">
+            <Users size={20} />
+          </button>
+          <button className="icon-btn" onClick={() => setPicking(true)} aria-label="新的私信" title="新的私信">
+            <MessageSquarePlus size={20} />
+          </button>
+        </span>
       </div>
       <div className="dm-search">
         <label className="search-box">
@@ -158,7 +186,7 @@ function ChatList({ active }: { active?: string }) {
       <div className="dm-items">
         {q.isPending ? (
           <Spinner />
-        ) : !items.length ? (
+        ) : !rows.length ? (
           f ? (
             <p className="muted center small" style={{ padding: 24 }}>
               没有匹配的聊天
@@ -172,7 +200,9 @@ function ChatList({ active }: { active?: string }) {
             </div>
           )
         ) : (
-          items.map((c, i) => {
+          rows.map(({ c, g }, i) => {
+            if (g) return <GroupItem key={`g${g.id}`} g={g} i={i} active={activeGroup === g.id} />;
+            if (!c) return null;
             const mine = c.last.senderId === me.id;
             return (
               <Link
@@ -210,6 +240,7 @@ function ChatList({ active }: { active?: string }) {
         )}
       </div>
       {picking && <NewChat onClose={() => setPicking(false)} />}
+      {grouping && <GroupStart onClose={() => setGrouping(false)} />}
     </aside>
   );
 }
@@ -725,7 +756,9 @@ function dmRuns(msgs: DmMessage[]) {
 }
 
 export function Messages() {
-  const { username } = useParams();
+  const { username, groupId } = useParams();
+  const gid = groupId ? Number(groupId) : undefined;
+  const open = !!username || !!gid;
   useLayoutEffect(() => {
     const root = document.documentElement;
     const viewport = window.visualViewport;
@@ -748,9 +781,11 @@ export function Messages() {
     };
   }, []);
   return (
-    <div className={`dm ${username ? 'has-chat' : ''}`}>
-      <ChatList active={username} />
-      {username ? (
+    <div className={`dm ${open ? 'has-chat' : ''}`}>
+      <ChatList active={username} activeGroup={gid} />
+      {gid ? (
+        <GroupChatView key={gid} groupId={gid} />
+      ) : username ? (
         <ChatView key={username} username={username} />
       ) : (
         <section className="dm-chat dm-placeholder">

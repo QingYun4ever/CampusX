@@ -15,6 +15,7 @@ import { assertCanInteract, blockState } from '../serialize.ts';
 import { assertEmojis, markEmojisSent } from '../moderation.ts';
 import { HttpError, me, parse } from '../util.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
+import { groupUnreadCount } from './groups.ts';
 
 const PAGE = 50;
 const MAX_LEN = 2000;
@@ -187,11 +188,14 @@ export async function dmRoutes(app: FastifyInstance) {
     }));
   });
 
+  // 私信角标：私信和群聊的未读加在一起（groups 单独给新版前端分开显示）
   app.get('/dm/unread-count', async (req) => {
+    const user = me(req);
     const r = get<{ n: number }>('SELECT COUNT(*) AS n FROM dm_messages WHERE recipient_id = $me AND read_at IS NULL', {
-      me: me(req).id,
+      me: user.id,
     });
-    return { count: r?.n ?? 0 };
+    const groups = groupUnreadCount(user.id);
+    return { count: (r?.n ?? 0) + groups, groups };
   });
 
   /**

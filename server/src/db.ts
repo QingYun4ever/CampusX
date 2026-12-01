@@ -285,6 +285,43 @@ CREATE TABLE IF NOT EXISTS post_views (
   PRIMARY KEY (post_id, user_id)
 ) WITHOUT ROWID;
 
+-- 私密群聊：只有成员能看到内容，不在任何地方列出；知道群号的人可以加入，设了密码要输对密码
+CREATE TABLE IF NOT EXISTS chat_groups (
+  id              INTEGER PRIMARY KEY,
+  name            TEXT NOT NULL,
+  about           TEXT NOT NULL DEFAULT '',
+  owner_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  password_hash   TEXT,
+  created_at      INTEGER NOT NULL,
+  last_message_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_group_members (
+  group_id     INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  joined_at    INTEGER NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_chat_group_members_user ON chat_group_members(user_id);
+-- 被群主移出的人：不能再用群号和密码加回来
+CREATE TABLE IF NOT EXISTS chat_group_bans (
+  group_id   INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+) WITHOUT ROWID;
+-- kind：text 普通消息；system 入群、退群、改名之类的提示（sender 是做这件事的人）
+CREATE TABLE IF NOT EXISTS chat_group_messages (
+  id         INTEGER PRIMARY KEY,
+  group_id   INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  sender_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  kind       TEXT NOT NULL DEFAULT 'text',
+  content    TEXT NOT NULL,
+  deleted    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_group_messages ON chat_group_messages(group_id, id);
+
 -- 全站置顶（管理员）：每个人首页最上面出现一次，看过（露出一半）就不再置顶
 CREATE TABLE IF NOT EXISTS site_pins (
   post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,

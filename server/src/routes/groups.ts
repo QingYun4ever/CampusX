@@ -1,0 +1,395 @@
+/**
+ * 私密群聊。
+ *
+ * - 群不出现在任何列表、搜索里；只有成员能看到成员和消息
+ * - 群号是随机 7 位数；知道群号的人能看到群名和人数，可以申请加入：设了密码要输对密码，没设密码直接加入
+ * - 输错密码有次数限制（每人每群 15 分钟 5 次，每人每小时总共 20 次），防止撞库
+ * - 群主：改名、改简介、设置 / 修改 / 取消密码、移出成员（移出后不能再用群号加回来）、解散
+ * - 群主退群：群交给最早入群的成员；最后一个人走了群就删掉
+ * - 前端轮询 /groups/:id/messages?after=<最后一条 id> 拿新消息（和私信一样）
+ * - 只发文字和自定义表情；被我拉黑的人的消息只显示「已拉黑」
+ */
+import { randomInt } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { hashPassword, verifyPassword } from '../auth.ts';
+import { all, get, now, run, tx, type Row } from '../db.ts';
+import { plainEmojiFiles } from '../emoji-tokens.ts';
+import { assertEmojis, markEmojisSent } from '../moderation.ts';
+import { HttpError, me, parse } from '../util.ts';
+import { USER_COLS, userPublic } from './users-common.ts';
+
+const PAGE = 50;
+const MAX_LEN = 2000;
+const MAX_MEMBERS = 200;
+const MAX_OWNED = 5;
+const MAX_JOINED = 50;
+/** 自己发的消息多久内能撤回（群主随时能删任何消息） */
+const RECALL_MS = 24 * 3_600_000;
+
+const nameSchema = z.string().trim().min(1, '请填写群名').max(30, '群名最多 30 字');
+const aboutSchema = z.string().trim().max(200, '群简介最多 200 字');
+const passwordSchema = z.string().min(4, '密码至少 4 位').max(32, '密码最多 32 位');
+
+/* ---------- 输错密码的次数限制（内存里，重启清零就算了） ---------- */
+const attempts = new Map<string, number[]>();
+function tooManyAttempts(userId: number, groupId: number) {
+  const t = now();
+  const recent = (key: string, windowMs: number) => (attempts.get(key) ?? []).filter((x) => t - x < windowMs);
+  return recent(`${userId}:${groupId}`, 15 * 60_000).length >= 5 || recent(`${userId}`, 3_600_000).length >= 20;
+}
+function recordFailure(userId: number, groupId: number) {
+  const t = now();
+  for (const [key, windowMs] of [[`${userId}:${groupId}`, 15 * 60_000], [`${userId}`, 3_600_000]] as const) {
+    attempts.set(key, [...(attempts.get(key) ?? []).filter((x) => t - x < windowMs), t]);
+  }
+  if (attempts.size > 10_000) attempts.clear();
+}
+
+const nameOf = (userId: number) => get<{ n: string }>('SELECT display_name AS n FROM users WHERE id = $u', { u: userId })?.n ?? '';
+
+type GroupRow = { id: number; name: string; about: string; owner_id: number; password_hash: string | null; created_at: number };
+
+function groupOr404(id: number) {
+  const g = get<GroupRow>('SELECT id, name, about, owner_id, password_hash, created_at FROM chat_groups WHERE id = $id', { id });
+  if (!g) throw new HttpError(404, '群不存在或已解散');
+  return g;
+}
+const memberCount = (groupId: number) => get<{ n: number }>('SELECT COUNT(*) AS n FROM chat_group_members WHERE group_id = $g', { g: groupId })!.n;
+const isMember = (groupId: number, userId: number) => !!get('SELECT 1 FROM chat_group_members WHERE group_id = $g AND user_id = $u', { g: groupId, u: userId });
+
+/** 只有成员能访问；不是成员时和群不存在一样报 404，不透露内容 */
+function memberGroup(id: number, userId: number) {
+  const g = groupOr404(id);
+  if (!isMember(id, userId)) throw new HttpError(404, '你不在这个群里');
+  return g;
+}
+function ownerGroup(id: number, userId: number) {
+  const g = memberGroup(id, userId);
+  if (g.owner_id !== userId) throw new HttpError(403, '只有群主可以这样做');
+  return g;
+}
+
+function systemMessage(groupId: number, actorId: number, content: string) {
+  const t = now();
+  const { lastId } = run(
+    `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'system', $c, $t)`,
+    { g: groupId, u: actorId, c: content, t },
+  );
+  run('UPDATE chat_groups SET last_message_at = $t WHERE id = $g', { g: groupId, t });
+  return lastId;
+}
+
+function addMember(groupId: number, userId: number, displayName: string) {
+  if (memberCount(groupId) >= MAX_MEMBERS) throw new HttpError(400, `群已满（最多 ${MAX_MEMBERS} 人）`);
+  const joined = get<{ n: number }>('SELECT COUNT(*) AS n FROM chat_group_members WHERE user_id = $u', { u: userId })!.n;
+  if (joined >= MAX_JOINED) throw new HttpError(400, `最多加入 ${MAX_JOINED} 个群`);
+  run('INSERT INTO chat_group_members (group_id, user_id, joined_at) VALUES ($g, $u, $t)', { g: groupId, u: userId, t: now() });
+  const id = systemMessage(groupId, userId, `${displayName} 加入了群聊`);
+  // 新成员从入群这条开始算未读，以前的消息照样能往上翻
+  run('UPDATE chat_group_members SET last_read_id = $id WHERE group_id = $g AND user_id = $u', { id, g: groupId, u: userId });
+}
+
+/** 有人离开（退群或被移出）：群主走了就交给最早入群的人；没人了就删群 */
+function removeMember(groupId: number, userId: number) {
+  run('DELETE FROM chat_group_members WHERE group_id = $g AND user_id = $u', { g: groupId, u: userId });
+  const g = get<{ owner_id: number }>('SELECT owner_id FROM chat_groups WHERE id = $g', { g: groupId });
+  if (!g) return;
+  if (!memberCount(groupId)) {
+    run('DELETE FROM chat_groups WHERE id = $g', { g: groupId });
+    return;
+  }
+  if (g.owner_id === userId) {
+    const next = get<{ user_id: number; display_name: string }>(
+      `SELECT m.user_id, u.display_name FROM chat_group_members m JOIN users u ON u.id = m.user_id
+       WHERE m.group_id = $g ORDER BY m.joined_at, m.user_id LIMIT 1`,
+      { g: groupId },
+    )!;
+    run('UPDATE chat_groups SET owner_id = $u WHERE id = $g', { u: next.user_id, g: groupId });
+    systemMessage(groupId, next.user_id, `${next.display_name} 成为了新群主`);
+  }
+}
+
+function message(r: Row, meId: number) {
+  const deleted = !!r.deleted;
+  const blocked = !!r.blocked && r.sender_id !== meId;
+  return {
+    id: r.m_id as number,
+    kind: r.kind as 'text' | 'system',
+    sender: r.sender_id ? userPublic(r) : null,
+    content: deleted || blocked ? '' : (r.content as string),
+    deleted,
+    blocked,
+    createdAt: r.m_created_at as number,
+  };
+}
+
+const MESSAGE_SELECT = `
+  SELECT m.id AS m_id, m.kind, m.sender_id, m.content, m.deleted, m.created_at AS m_created_at, ${USER_COLS},
+    EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id = $me AND b.blocked_id = m.sender_id) AS blocked
+  FROM chat_group_messages m LEFT JOIN users u ON u.id = m.sender_id`;
+
+function groupInfo(g: GroupRow, meId: number) {
+  return {
+    id: g.id,
+    name: g.name,
+    about: g.about,
+    hasPassword: !!g.password_hash,
+    memberCount: memberCount(g.id),
+    owner: g.owner_id === meId,
+    ownerId: g.owner_id,
+    createdAt: g.created_at,
+  };
+}
+
+export async function groupRoutes(app: FastifyInstance) {
+  /** 我的群：最后一条消息和未读数，按最近活动排 */
+  app.get('/groups', async (req) => {
+    const user = me(req);
+    const rows = all(
+      `SELECT g.id, g.name, g.last_message_at, m.last_read_id,
+         (SELECT COUNT(*) FROM chat_group_messages x
+            WHERE x.group_id = g.id AND x.id > m.last_read_id AND (x.sender_id IS NULL OR x.sender_id <> $me)) AS unread,
+         (SELECT COUNT(*) FROM chat_group_members c WHERE c.group_id = g.id) AS members,
+         lm.id AS last_id, lm.kind AS last_kind, lm.content AS last_content, lm.deleted AS last_deleted,
+         lm.created_at AS last_at, lu.display_name AS last_sender,
+         EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id = $me AND b.blocked_id = lm.sender_id) AS last_blocked
+       FROM chat_group_members m
+       JOIN chat_groups g ON g.id = m.group_id
+       LEFT JOIN chat_group_messages lm ON lm.id = (SELECT MAX(id) FROM chat_group_messages WHERE group_id = g.id)
+       LEFT JOIN users lu ON lu.id = lm.sender_id
+       WHERE m.user_id = $me
+       ORDER BY g.last_message_at DESC`,
+      { me: user.id },
+    );
+    return rows.map((r) => ({
+      id: r.id as number,
+      name: r.name as string,
+      members: r.members as number,
+      unread: r.unread as number,
+      last: r.last_id
+        ? {
+            id: r.last_id as number,
+            kind: r.last_kind as string,
+            senderName: (r.last_sender as string | null) ?? '',
+            content: r.last_deleted ? '' : r.last_blocked ? '' : (r.last_content as string),
+            deleted: !!r.last_deleted,
+            blocked: !!r.last_blocked,
+            createdAt: r.last_at as number,
+          }
+        : null,
+      lastActivityAt: r.last_message_at as number,
+    }));
+  });
+
+  /** 建群：建的人是群主；密码可选 */
+  app.post('/groups', { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } }, async (req) => {
+    const user = me(req);
+    const body = parse(z.object({ name: nameSchema, about: aboutSchema.default(''), password: passwordSchema.nullish() }), req.body);
+    const owned = get<{ n: number }>('SELECT COUNT(*) AS n FROM chat_groups WHERE owner_id = $u', { u: user.id })!.n;
+    if (owned >= MAX_OWNED) throw new HttpError(400, `每人最多建 ${MAX_OWNED} 个群`);
+    const hash = body.password ? await hashPassword(body.password) : null;
+    const id = tx(() => {
+      const t = now();
+      // 群号随机 7 位数，不能挨个猜（没设密码的群知道群号就能进）
+      let gid = 0;
+      do gid = randomInt(1_000_000, 10_000_000);
+      while (get('SELECT 1 FROM chat_groups WHERE id = $id', { id: gid }));
+      run(
+        `INSERT INTO chat_groups (id, name, about, owner_id, password_hash, created_at, last_message_at) VALUES ($id, $n, $a, $o, $p, $t, $t)`,
+        { id: gid, n: body.name, a: body.about, o: user.id, p: hash, t },
+      );
+      run('INSERT INTO chat_group_members (group_id, user_id, joined_at) VALUES ($g, $u, $t)', { g: gid, u: user.id, t });
+      const mid = systemMessage(gid, user.id, `${nameOf(user.id)} 创建了群聊「${body.name}」`);
+      run('UPDATE chat_group_members SET last_read_id = $id WHERE group_id = $g AND user_id = $u', { id: mid, g: gid, u: user.id });
+      return gid;
+    });
+    return groupInfo(groupOr404(id), user.id);
+  });
+
+  /** 用群号查群：群名、人数、要不要密码（不给看成员和消息） */
+  app.get('/groups/:id/preview', async (req) => {
+    const user = me(req);
+    const g = groupOr404(Number((req.params as { id: string }).id));
+    const banned = !!get('SELECT 1 FROM chat_group_bans WHERE group_id = $g AND user_id = $u', { g: g.id, u: user.id });
+    return { id: g.id, name: g.name, about: g.about, hasPassword: !!g.password_hash, memberCount: memberCount(g.id), joined: isMember(g.id, user.id), banned };
+  });
+
+  app.post('/groups/:id/join', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    const g = groupOr404(Number((req.params as { id: string }).id));
+    const { password } = parse(z.object({ password: z.string().max(64).default('') }), req.body ?? {});
+    if (isMember(g.id, user.id)) return { ok: true };
+    if (get('SELECT 1 FROM chat_group_bans WHERE group_id = $g AND user_id = $u', { g: g.id, u: user.id })) {
+      throw new HttpError(403, '你被群主移出了这个群，不能再加入');
+    }
+    if (g.password_hash) {
+      if (tooManyAttempts(user.id, g.id)) throw new HttpError(429, '密码输错太多次了，过一会儿再试');
+      if (!password || !(await verifyPassword(password, g.password_hash))) {
+        recordFailure(user.id, g.id);
+        throw new HttpError(403, '密码不对');
+      }
+    }
+    tx(() => {
+      if (!isMember(g.id, user.id)) addMember(g.id, user.id, nameOf(user.id));
+    });
+    return { ok: true };
+  });
+
+  /** 群资料（成员才能看） */
+  app.get('/groups/:id', async (req) => {
+    const user = me(req);
+    return groupInfo(memberGroup(Number((req.params as { id: string }).id), user.id), user.id);
+  });
+
+  /** 群主改群名、简介、密码（password: null 取消密码；不传不改） */
+  app.patch('/groups/:id', async (req) => {
+    const user = me(req);
+    const g = ownerGroup(Number((req.params as { id: string }).id), user.id);
+    const body = parse(z.object({ name: nameSchema.optional(), about: aboutSchema.optional(), password: passwordSchema.nullable().optional() }), req.body);
+    const hash = body.password ? await hashPassword(body.password) : body.password;
+    tx(() => {
+      if (body.name !== undefined && body.name !== g.name) {
+        run('UPDATE chat_groups SET name = $n WHERE id = $g', { n: body.name, g: g.id });
+        systemMessage(g.id, user.id, `${nameOf(user.id)} 把群名改成了「${body.name}」`);
+      }
+      if (body.about !== undefined) run('UPDATE chat_groups SET about = $a WHERE id = $g', { a: body.about, g: g.id });
+      if (hash !== undefined) {
+        run('UPDATE chat_groups SET password_hash = $p WHERE id = $g', { p: hash, g: g.id });
+        systemMessage(g.id, user.id, hash ? `${nameOf(user.id)} 设置了入群密码` : `${nameOf(user.id)} 取消了入群密码`);
+      }
+    });
+    return groupInfo(groupOr404(g.id), user.id);
+  });
+
+  /** 解散群：消息和成员一起删掉 */
+  app.delete('/groups/:id', async (req) => {
+    const user = me(req);
+    const g = ownerGroup(Number((req.params as { id: string }).id), user.id);
+    run('DELETE FROM chat_groups WHERE id = $g', { g: g.id });
+    return { ok: true };
+  });
+
+  app.get('/groups/:id/members', async (req) => {
+    const user = me(req);
+    const g = memberGroup(Number((req.params as { id: string }).id), user.id);
+    const rows = all(
+      `SELECT ${USER_COLS}, m.joined_at, u.last_seen_at FROM chat_group_members m JOIN users u ON u.id = m.user_id
+       WHERE m.group_id = $g ORDER BY (u.id = $owner) DESC, m.joined_at`,
+      { g: g.id, owner: g.owner_id },
+    );
+    return rows.map((r) => ({ ...userPublic(r), owner: r.id === g.owner_id, joinedAt: r.joined_at as number, lastSeenAt: (r.last_seen_at as number | null) ?? null }));
+  });
+
+  /** 退群（自己）或移出成员（群主，移出后不能再用群号加回来） */
+  app.delete('/groups/:id/members/:userId', async (req) => {
+    const user = me(req);
+    const params = req.params as { id: string; userId: string };
+    const g = memberGroup(Number(params.id), user.id);
+    const target = Number(params.userId);
+    if (target === user.id) {
+      tx(() => {
+        systemMessage(g.id, user.id, `${nameOf(user.id)} 退出了群聊`);
+        removeMember(g.id, user.id);
+      });
+      return { ok: true };
+    }
+    if (g.owner_id !== user.id) throw new HttpError(403, '只有群主可以移出成员');
+    const t = get<{ display_name: string }>(
+      'SELECT u.display_name FROM chat_group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = $g AND m.user_id = $u',
+      { g: g.id, u: target },
+    );
+    if (!t) throw new HttpError(404, '这位同学不在群里');
+    tx(() => {
+      removeMember(g.id, target);
+      run('INSERT OR IGNORE INTO chat_group_bans (group_id, user_id, created_at) VALUES ($g, $u, $t)', { g: g.id, u: target, t: now() });
+      systemMessage(g.id, user.id, `${t.display_name} 被移出了群聊`);
+    });
+    return { ok: true };
+  });
+
+  /**
+   * 消息：不带参数最近 50 条；before=<id> 更早的 50 条；after=<id> 之后的新消息（轮询）。都按 id 正序返回。
+   * 带 after 的轮询顺便返回群资料，前端拿来更新群名、人数（被移出时这里会 404）
+   */
+  app.get('/groups/:id/messages', async (req) => {
+    const user = me(req);
+    const g = memberGroup(Number((req.params as { id: string }).id), user.id);
+    const q = req.query as { before?: string; after?: string };
+    const after = Number(q.after);
+    const before = Number(q.before);
+    let rows: Row[];
+    if (q.after !== undefined && Number.isSafeInteger(after)) {
+      rows = all(`${MESSAGE_SELECT} WHERE m.group_id = $g AND m.id > $after ORDER BY m.id LIMIT 200`, { me: user.id, g: g.id, after });
+    } else {
+      rows = all(
+        `SELECT * FROM (${MESSAGE_SELECT} WHERE m.group_id = $g AND ($before IS NULL OR m.id < $before) ORDER BY m.id DESC LIMIT $limit) ORDER BY m_id`,
+        { me: user.id, g: g.id, before: Number.isSafeInteger(before) && q.before !== undefined ? before : null, limit: PAGE },
+      );
+    }
+    return {
+      group: groupInfo(g, user.id),
+      messages: rows.map((r) => message(r, user.id)),
+      hasMore: q.after === undefined && rows.length >= PAGE,
+    };
+  });
+
+  app.post('/groups/:id/messages', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    const g = memberGroup(Number((req.params as { id: string }).id), user.id);
+    const { content } = parse(z.object({ content: z.string().trim().min(1, '消息不能为空').max(MAX_LEN, `一条消息最多 ${MAX_LEN} 字`) }), req.body);
+    const emojis = plainEmojiFiles(content);
+    assertEmojis(emojis);
+    const id = tx(() => {
+      if (!isMember(g.id, user.id)) throw new HttpError(404, '你不在这个群里');
+      markEmojisSent(emojis);
+      const t = now();
+      const mid = run(
+        `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'text', $c, $t)`,
+        { g: g.id, u: user.id, c: content, t },
+      ).lastId;
+      run('UPDATE chat_groups SET last_message_at = $t WHERE id = $g', { g: g.id, t });
+      run('UPDATE chat_group_members SET last_read_id = MAX(last_read_id, $id) WHERE group_id = $g AND user_id = $u', { id: mid, g: g.id, u: user.id });
+      return mid;
+    });
+    return message(get(`${MESSAGE_SELECT} WHERE m.id = $id`, { me: user.id, id })!, user.id);
+  });
+
+  /** 撤回自己 24 小时内的消息；群主可以删任何人的消息 */
+  app.delete('/groups/:id/messages/:mid', async (req) => {
+    const user = me(req);
+    const params = req.params as { id: string; mid: string };
+    const g = memberGroup(Number(params.id), user.id);
+    const m = get<{ sender_id: number | null; kind: string; created_at: number }>(
+      'SELECT sender_id, kind, created_at FROM chat_group_messages WHERE id = $id AND group_id = $g AND deleted = 0',
+      { id: Number(params.mid), g: g.id },
+    );
+    if (!m || m.kind !== 'text') throw new HttpError(404, '消息不存在');
+    const mine = m.sender_id === user.id;
+    if (!(mine && now() - m.created_at < RECALL_MS) && g.owner_id !== user.id) {
+      throw new HttpError(403, mine ? '只能撤回 24 小时内的消息' : '只能撤回自己的消息');
+    }
+    run(`UPDATE chat_group_messages SET deleted = 1, content = '' WHERE id = $id`, { id: Number(params.mid) });
+    return { ok: true };
+  });
+
+  /** 读到哪一条 */
+  app.post('/groups/:id/read', async (req) => {
+    const user = me(req);
+    const g = memberGroup(Number((req.params as { id: string }).id), user.id);
+    const { upTo } = parse(z.object({ upTo: z.number().int().nonnegative() }), req.body);
+    run('UPDATE chat_group_members SET last_read_id = MAX(last_read_id, MIN($id, (SELECT COALESCE(MAX(id), 0) FROM chat_group_messages WHERE group_id = $g))) WHERE group_id = $g AND user_id = $u', {
+      id: upTo, g: g.id, u: user.id,
+    });
+    return { ok: true };
+  });
+}
+
+/** 群聊未读总数（私信角标里一起算） */
+export function groupUnreadCount(userId: number) {
+  return get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM chat_group_members m JOIN chat_group_messages x ON x.group_id = m.group_id
+     WHERE m.user_id = $u AND x.id > m.last_read_id AND (x.sender_id IS NULL OR x.sender_id <> $u)`,
+    { u: userId },
+  )!.n;
+}

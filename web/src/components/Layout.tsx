@@ -180,6 +180,7 @@ function Nav({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void
   const unread = useUnread().data;
   const dmUnread = useDmUnread().data;
   const menu = useAccountMenu();
+  const inGroup = useLocation().pathname.startsWith('/groups/');
   const items: [string, string, typeof Home, number?][] = [
     ['/', '首页', Home],
     ['/boards', '吧', LayoutGrid],
@@ -205,21 +206,23 @@ function Nav({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void
           {collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
         </button>
       </div>
-      {items.map(([to, label, Icon, badge]) => (
+      {items.map(([to, label, Icon, badge]) => {
+        const alsoOn = to === '/messages' && inGroup;
+        return (
         <NavLink
           key={to}
           to={to}
           end={to === '/'}
           title={collapsed ? label : undefined}
-          className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+          className={({ isActive: a }) => `nav-item ${(a || alsoOn) ? 'active' : ''}`}
         >
-          {({ isActive }) => (
+          {({ isActive: a }) => (
             <>
               <span className="nav-ico">
                 <Icon
                   size={26}
-                  strokeWidth={isActive ? 2.4 : 1.8}
-                  fill={isActive && FILLABLE.has(Icon) ? 'currentColor' : 'none'}
+                  strokeWidth={(a || alsoOn) ? 2.4 : 1.8}
+                  fill={(a || alsoOn) && FILLABLE.has(Icon) ? 'currentColor' : 'none'}
                 />
                 <Badge n={badge} />
               </span>
@@ -227,7 +230,8 @@ function Nav({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void
             </>
           )}
         </NavLink>
-      ))}
+        );
+      })}
       <button className="btn btn-primary nav-post" onClick={() => compose()} title={collapsed ? '发帖' : undefined}>
         <Feather size={22} className="mobile-icon" />
         <span className="label">发帖</span>
@@ -420,6 +424,7 @@ function TabBar() {
   const dmUnread = useDmUnread().data;
   const openAccount = useAccountSheet();
   const loc = useLocation();
+  const inGroup = loc.pathname.startsWith('/groups/');
   const items: [string, string, typeof Home, number?][] = [
     ['/', '首页', Home],
     ['/boards', '吧', LayoutGrid],
@@ -429,20 +434,23 @@ function TabBar() {
   const mine = loc.pathname.startsWith(`/u/${me.username}`) || loc.pathname === '/settings';
   return (
     <nav className="tabbar mobile-only">
-      {items.map(([to, label, Icon, badge]) => (
-        <NavLink key={to} to={to} end={to === '/'} aria-label={label} className={({ isActive }) => (isActive ? 'active' : '')}>
-          {({ isActive }) => (
+      {items.map(([to, label, Icon, badge]) => {
+        const alsoOn = to === '/messages' && inGroup;
+        return (
+        <NavLink key={to} to={to} end={to === '/'} aria-label={label} className={({ isActive: a }) => ((a || alsoOn) ? 'active' : '')}>
+          {({ isActive: a }) => (
             <span className="nav-ico">
               <Icon
                 size={24}
-                strokeWidth={isActive ? 2.4 : 1.8}
-                fill={isActive && FILLABLE.has(Icon) ? 'currentColor' : 'none'}
+                strokeWidth={(a || alsoOn) ? 2.4 : 1.8}
+                fill={(a || alsoOn) && FILLABLE.has(Icon) ? 'currentColor' : 'none'}
               />
               <Badge n={badge} />
             </span>
           )}
         </NavLink>
-      ))}
+        );
+      })}
       <button className={`tab-me ${mine ? 'active' : ''}`} onClick={openAccount} aria-label="我的账号">
         <Avatar src={me.avatar} name={me.displayName} size={28} decoration={me.avatarDecoration} />
       </button>
@@ -475,8 +483,8 @@ function useScrollDirection() {
 export function Layout() {
   const compose = useCompose();
   const loc = useLocation();
-  const isDm = loc.pathname === '/messages' || loc.pathname.startsWith('/messages/');
-  const inChat = loc.pathname.startsWith('/messages/');
+  const inChat = loc.pathname.startsWith('/messages/') || loc.pathname.startsWith('/groups/');
+  const isDm = loc.pathname === '/messages' || inChat;
   const [collapsed, setCollapsed] = useState(getNavCollapsed);
   const [navW, setNavW] = useState(getNavWidth);
   const [resizing, setResizing] = useState(false);

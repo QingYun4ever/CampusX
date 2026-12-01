@@ -165,6 +165,7 @@ export function App() {
           <Route path="/changelog" element={<Changelog />} />
           <Route path="/messages" element={<Messages />} />
           <Route path="/messages/:username" element={<Messages />} />
+          <Route path="/groups/:groupId" element={<Messages />} />
           <Route path="*" element={<Empty title="页面不存在">链接可能有误，或者页面已被删除。</Empty>} />
         </Route>
       </Routes>

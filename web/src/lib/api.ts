@@ -744,3 +744,47 @@ export interface AssistantConfig {
   defaultModel: string;
   hasKey: boolean;
 }
+
+/* ---------- 私密群聊 ---------- */
+export interface GroupInfo {
+  id: number;
+  name: string;
+  about: string;
+  hasPassword: boolean;
+  memberCount: number;
+  owner: boolean;
+  ownerId: number;
+  createdAt: number;
+}
+export interface GroupPreview {
+  id: number;
+  name: string;
+  about: string;
+  hasPassword: boolean;
+  memberCount: number;
+  joined: boolean;
+  banned: boolean;
+}
+export interface GroupSummary {
+  id: number;
+  name: string;
+  members: number;
+  unread: number;
+  last: { id: number; kind: string; senderName: string; content: string; deleted: boolean; blocked: boolean; createdAt: number } | null;
+  lastActivityAt: number;
+}
+export interface GroupMessage {
+  id: number;
+  kind: 'text' | 'system';
+  sender: User | null;
+  content: string;
+  deleted: boolean;
+  blocked: boolean;
+  createdAt: number;
+}
+export interface GroupMessagesPage {
+  group: GroupInfo;
+  messages: GroupMessage[];
+  hasMore: boolean;
+}
+export type GroupMember = User & { owner: boolean; joinedAt: number; lastSeenAt: number | null };
