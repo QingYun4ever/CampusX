@@ -136,7 +136,7 @@ function GroupItem({ g, active, i }: { g: GroupSummary; active: boolean; i: numb
             ) : (
               <>
                 <span className="dm-you">{last.senderName}：</span>
-                {last.deleted ? <i>消息已撤回</i> : last.blocked ? <i>已拉黑</i> : emojiText(last.content)}
+                {last.deleted ? <i>消息已撤回</i> : last.blocked ? <i>已拉黑</i> : emojiText(last.content) || (last.images ? '[图片]' : '')}
               </>
             )}
           </span>

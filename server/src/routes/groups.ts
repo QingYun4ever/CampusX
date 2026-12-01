@@ -7,10 +7,17 @@
  * - 群主：改名、改简介、设置 / 修改 / 取消密码、移出成员（移出后不能再用群号加回来）、解散
  * - 群主退群：群交给最早入群的成员；最后一个人走了群就删掉
  * - 前端轮询 /groups/:id/messages?after=<最后一条 id> 拿新消息（和私信一样）
- * - 只发文字和自定义表情；被我拉黑的人的消息只显示「已拉黑」
+ * - 文字、自定义表情、图片（每条最多 4 张，和私信一样存在本地，只有群成员能看）；被我拉黑的人的消息只显示「已拉黑」
+ * - 拉人：成员可以把同学直接拉进群（双方没拉黑）；被群主移出的只有群主能拉回来；自己退群的别人不能再拉，只能自己用群号回来
  */
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { config } from '../config.ts';
+import { hasImageSignature, imageTypes } from '../image-upload.ts';
+import { blockState } from '../serialize.ts';
+import { readImageMessage } from './dm.ts';
 import { z } from 'zod';
 import { hashPassword, verifyPassword } from '../auth.ts';
 import { all, get, now, run, tx, type Row } from '../db.ts';
@@ -26,6 +33,39 @@ const MAX_OWNED = 5;
 const MAX_JOINED = 50;
 /** 自己发的消息多久内能撤回（群主随时能删任何消息） */
 const RECALL_MS = 24 * 3_600_000;
+const MAX_IMAGES = 4;
+const MAX_PULL = 20;
+const groupUploads = path.join(config.dataDir, 'group-uploads');
+const imageUrl = (id: number, position: number) => `/groups/messages/${id}/images/${position}`;
+const imageMissing = () => new HttpError(404, '图片不存在');
+
+function imagesFor(ids: number[]) {
+  const images = new Map<number, string[]>();
+  if (!ids.length) return images;
+  const rows = all<{ message_id: number; position: number }>(
+    `SELECT message_id, position FROM chat_group_message_images
+     WHERE message_id IN (SELECT value FROM json_each($ids)) ORDER BY message_id, position`,
+    { ids: JSON.stringify(ids) },
+  );
+  for (const { message_id, position } of rows) {
+    const list = images.get(message_id) ?? [];
+    list.push(imageUrl(message_id, position));
+    images.set(message_id, list);
+  }
+  return images;
+}
+function imageExt(filename: string) {
+  return /^[\w-]{16}\.(jpg|png|webp|gif)$/.exec(filename)?.[1] as keyof typeof imageTypes | undefined;
+}
+/** 删图片文件（撤回、解散时）；文件名不对的直接跳过 */
+async function removeImages(filenames: string[]) {
+  await Promise.allSettled(filenames.filter(imageExt).map((f) => fs.rm(path.join(groupUploads, f), { force: true })));
+}
+const filesOfMessages = (where: string, params: Record<string, number>) =>
+  all<{ filename: string }>(
+    `SELECT i.filename FROM chat_group_message_images i JOIN chat_group_messages m ON m.id = i.message_id WHERE ${where}`,
+    params,
+  ).map((r) => r.filename);
 
 const nameSchema = z.string().trim().min(1, '请填写群名').max(30, '群名最多 30 字');
 const aboutSchema = z.string().trim().max(200, '群简介最多 200 字');
@@ -85,6 +125,7 @@ function addMember(groupId: number, userId: number, displayName: string) {
   const joined = get<{ n: number }>('SELECT COUNT(*) AS n FROM chat_group_members WHERE user_id = $u', { u: userId })!.n;
   if (joined >= MAX_JOINED) throw new HttpError(400, `最多加入 ${MAX_JOINED} 个群`);
   run('INSERT INTO chat_group_members (group_id, user_id, joined_at) VALUES ($g, $u, $t)', { g: groupId, u: userId, t: now() });
+  run('DELETE FROM chat_group_left WHERE group_id = $g AND user_id = $u', { g: groupId, u: userId });
   const id = systemMessage(groupId, userId, `${displayName} 加入了群聊`);
   // 新成员从入群这条开始算未读，以前的消息照样能往上翻
   run('UPDATE chat_group_members SET last_read_id = $id WHERE group_id = $g AND user_id = $u', { id, g: groupId, u: userId });
@@ -96,7 +137,10 @@ function removeMember(groupId: number, userId: number) {
   const g = get<{ owner_id: number }>('SELECT owner_id FROM chat_groups WHERE id = $g', { g: groupId });
   if (!g) return;
   if (!memberCount(groupId)) {
+    const files = filesOfMessages('m.group_id = $g', { g: groupId });
     run('DELETE FROM chat_groups WHERE id = $g', { g: groupId });
+    // 等这个事务提交后再删文件
+    setImmediate(() => void removeImages(files));
     return;
   }
   if (g.owner_id === userId) {
@@ -110,10 +154,11 @@ function removeMember(groupId: number, userId: number) {
   }
 }
 
-function message(r: Row, meId: number) {
+function message(r: Row, meId: number, images: Map<number, string[]>) {
   const deleted = !!r.deleted;
   const blocked = !!r.blocked && r.sender_id !== meId;
   return {
+    images: deleted || blocked ? [] : (images.get(r.m_id as number) ?? []),
     id: r.m_id as number,
     kind: r.kind as 'text' | 'system',
     sender: r.sender_id ? userPublic(r) : null,
@@ -153,6 +198,7 @@ export async function groupRoutes(app: FastifyInstance) {
          (SELECT COUNT(*) FROM chat_group_members c WHERE c.group_id = g.id) AS members,
          lm.id AS last_id, lm.kind AS last_kind, lm.content AS last_content, lm.deleted AS last_deleted,
          lm.created_at AS last_at, lu.display_name AS last_sender,
+         EXISTS(SELECT 1 FROM chat_group_message_images i WHERE i.message_id = lm.id) AS last_images,
          EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id = $me AND b.blocked_id = lm.sender_id) AS last_blocked
        FROM chat_group_members m
        JOIN chat_groups g ON g.id = m.group_id
@@ -175,6 +221,7 @@ export async function groupRoutes(app: FastifyInstance) {
             content: r.last_deleted ? '' : r.last_blocked ? '' : (r.last_content as string),
             deleted: !!r.last_deleted,
             blocked: !!r.last_blocked,
+            images: !!r.last_images,
             createdAt: r.last_at as number,
           }
         : null,
@@ -266,7 +313,9 @@ export async function groupRoutes(app: FastifyInstance) {
   app.delete('/groups/:id', async (req) => {
     const user = me(req);
     const g = ownerGroup(Number((req.params as { id: string }).id), user.id);
+    const files = filesOfMessages('m.group_id = $g', { g: g.id });
     run('DELETE FROM chat_groups WHERE id = $g', { g: g.id });
+    await removeImages(files);
     return { ok: true };
   });
 
@@ -290,6 +339,7 @@ export async function groupRoutes(app: FastifyInstance) {
     if (target === user.id) {
       tx(() => {
         systemMessage(g.id, user.id, `${nameOf(user.id)} 退出了群聊`);
+        run('INSERT OR IGNORE INTO chat_group_left (group_id, user_id, created_at) VALUES ($g, $u, $t)', { g: g.id, u: user.id, t: now() });
         removeMember(g.id, user.id);
       });
       return { ok: true };
@@ -329,7 +379,10 @@ export async function groupRoutes(app: FastifyInstance) {
     }
     return {
       group: groupInfo(g, user.id),
-      messages: rows.map((r) => message(r, user.id)),
+      messages: (() => {
+        const images = imagesFor(rows.map((r) => r.m_id as number));
+        return rows.map((r) => message(r, user.id, images));
+      })(),
       hasMore: q.after === undefined && rows.length >= PAGE,
     };
   });
@@ -337,22 +390,127 @@ export async function groupRoutes(app: FastifyInstance) {
   app.post('/groups/:id/messages', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     const user = me(req);
     const g = memberGroup(Number((req.params as { id: string }).id), user.id);
-    const { content } = parse(z.object({ content: z.string().trim().min(1, '消息不能为空').max(MAX_LEN, `一条消息最多 ${MAX_LEN} 字`) }), req.body);
+    let content: string;
+    const filenames: string[] = [];
+    if (req.isMultipart()) {
+      const form = await readImageMessage(req);
+      content = form.content;
+      if (form.images.length > MAX_IMAGES) throw new HttpError(400, `一条消息最多 ${MAX_IMAGES} 张图片`);
+      try {
+        await fs.mkdir(groupUploads, { recursive: true, mode: 0o700 });
+        for (const { buffer, ext } of form.images) {
+          const filename = `${randomBytes(12).toString('base64url')}.${ext}`;
+          const handle = await fs.open(path.join(groupUploads, filename), 'wx', 0o600);
+          filenames.push(filename);
+          try {
+            await handle.writeFile(buffer);
+          } finally {
+            await handle.close();
+          }
+        }
+      } catch (err) {
+        await removeImages(filenames);
+        throw err;
+      }
+    } else {
+      content = parse(z.object({ content: z.string().trim().min(1, '消息不能为空').max(MAX_LEN, `一条消息最多 ${MAX_LEN} 字`) }), req.body).content;
+    }
     const emojis = plainEmojiFiles(content);
-    assertEmojis(emojis);
-    const id = tx(() => {
-      if (!isMember(g.id, user.id)) throw new HttpError(404, '你不在这个群里');
-      markEmojisSent(emojis);
-      const t = now();
-      const mid = run(
-        `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'text', $c, $t)`,
-        { g: g.id, u: user.id, c: content, t },
-      ).lastId;
-      run('UPDATE chat_groups SET last_message_at = $t WHERE id = $g', { g: g.id, t });
-      run('UPDATE chat_group_members SET last_read_id = MAX(last_read_id, $id) WHERE group_id = $g AND user_id = $u', { id: mid, g: g.id, u: user.id });
-      return mid;
+    let id: number;
+    try {
+      assertEmojis(emojis);
+      id = tx(() => {
+        // 传图片这段时间里可能被移出了
+        if (!isMember(g.id, user.id)) throw new HttpError(404, '你不在这个群里');
+        markEmojisSent(emojis);
+        const t = now();
+        const mid = Number(run(
+          `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'text', $c, $t)`,
+          { g: g.id, u: user.id, c: content, t },
+        ).lastId);
+        filenames.forEach((filename, position) =>
+          run('INSERT INTO chat_group_message_images (message_id, position, filename) VALUES ($id, $p, $f)', { id: mid, p: position, f: filename }),
+        );
+        run('UPDATE chat_groups SET last_message_at = $t WHERE id = $g', { g: g.id, t });
+        run('UPDATE chat_group_members SET last_read_id = MAX(last_read_id, $id) WHERE group_id = $g AND user_id = $u', { id: mid, g: g.id, u: user.id });
+        return mid;
+      });
+    } catch (err) {
+      await removeImages(filenames);
+      throw err;
+    }
+    return message(get(`${MESSAGE_SELECT} WHERE m.id = $id`, { me: user.id, id })!, user.id, imagesFor([id]));
+  });
+
+  /** 群聊图片：只有现在还在群里的人能看 */
+  app.get<{ Params: { id: string; position: string } }>('/groups/messages/:id/images/:position', {
+    onRequest: async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      if (!req.user) throw imageMissing();
+    },
+  }, async (req, reply) => {
+    const user = me(req);
+    if (!/^[1-9]\d*$/.test(req.params.id) || !/^\d$/.test(req.params.position)) throw imageMissing();
+    const visible = () =>
+      get<{ filename: string }>(
+        `SELECT i.filename FROM chat_group_message_images i
+         JOIN chat_group_messages m ON m.id = i.message_id
+         JOIN chat_group_members gm ON gm.group_id = m.group_id AND gm.user_id = $u
+         WHERE i.message_id = $id AND i.position = $p AND m.deleted = 0`,
+        { id: Number(req.params.id), p: Number(req.params.position), u: user.id },
+      );
+    const image = visible();
+    const ext = image && imageExt(image.filename);
+    if (!image || !ext) throw imageMissing();
+    const buffer = await fs.readFile(path.join(groupUploads, image.filename)).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') throw imageMissing();
+      throw err;
     });
-    return message(get(`${MESSAGE_SELECT} WHERE m.id = $id`, { me: user.id, id })!, user.id);
+    if (!hasImageSignature(buffer, ext) || visible()?.filename !== image.filename) throw imageMissing();
+    reply.header('X-Content-Type-Options', 'nosniff');
+    return reply.type(imageTypes[ext]).send(buffer);
+  });
+
+  /** 拉人：成员把同学直接拉进群 */
+  app.post('/groups/:id/members', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    const g = memberGroup(Number((req.params as { id: string }).id), user.id);
+    const { userIds } = parse(z.object({ userIds: z.array(z.number().int().positive()).min(1, '请选择要拉的人').max(MAX_PULL, `一次最多拉 ${MAX_PULL} 人`) }), req.body);
+    const owner = g.owner_id === user.id;
+    const added: string[] = [];
+    const skipped: string[] = [];
+    tx(() => {
+      for (const uid of [...new Set(userIds)]) {
+        const u = get<{ display_name: string }>('SELECT display_name FROM users WHERE id = $u', { u: uid });
+        if (!u || isMember(g.id, uid)) continue;
+        const b = blockState(user.id, uid);
+        const banned = !!get('SELECT 1 FROM chat_group_bans WHERE group_id = $g AND user_id = $u', { g: g.id, u: uid });
+        const left = !!get('SELECT 1 FROM chat_group_left WHERE group_id = $g AND user_id = $u', { g: g.id, u: uid });
+        if (b.iBlocked || b.blockedMe || (banned && !owner) || left) {
+          skipped.push(u.display_name);
+          continue;
+        }
+        if (memberCount(g.id) >= MAX_MEMBERS) throw new HttpError(400, `群已满（最多 ${MAX_MEMBERS} 人）`);
+        const joined = get<{ n: number }>('SELECT COUNT(*) AS n FROM chat_group_members WHERE user_id = $u', { u: uid })!.n;
+        if (joined >= MAX_JOINED) {
+          skipped.push(u.display_name);
+          continue;
+        }
+        // 群主把移出的人拉回来，顺便解除禁止
+        run('DELETE FROM chat_group_bans WHERE group_id = $g AND user_id = $u', { g: g.id, u: uid });
+        run('INSERT INTO chat_group_members (group_id, user_id, joined_at) VALUES ($g, $u, $t)', { g: g.id, u: uid, t: now() });
+        added.push(u.display_name);
+      }
+      if (added.length) {
+        const mid = systemMessage(g.id, user.id, `${nameOf(user.id)} 把 ${added.join('、')} 拉进了群聊`);
+        // 被拉进来的人从这条开始算未读
+        run(
+          `UPDATE chat_group_members SET last_read_id = $id WHERE group_id = $g AND last_read_id = 0 AND user_id IN (SELECT value FROM json_each($ids))`,
+          { id: mid, g: g.id, ids: JSON.stringify(userIds) },
+        );
+      }
+    });
+    return { added, skipped };
   });
 
   /** 撤回自己 24 小时内的消息；群主可以删任何人的消息 */
@@ -369,7 +527,12 @@ export async function groupRoutes(app: FastifyInstance) {
     if (!(mine && now() - m.created_at < RECALL_MS) && g.owner_id !== user.id) {
       throw new HttpError(403, mine ? '只能撤回 24 小时内的消息' : '只能撤回自己的消息');
     }
-    run(`UPDATE chat_group_messages SET deleted = 1, content = '' WHERE id = $id`, { id: Number(params.mid) });
+    const files = filesOfMessages('m.id = $id', { id: Number(params.mid) });
+    tx(() => {
+      run(`UPDATE chat_group_messages SET deleted = 1, content = '' WHERE id = $id`, { id: Number(params.mid) });
+      run('DELETE FROM chat_group_message_images WHERE message_id = $id', { id: Number(params.mid) });
+    });
+    await removeImages(files);
     return { ok: true };
   });
 

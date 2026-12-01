@@ -45,7 +45,8 @@ function imagesFor(ids: number[]) {
   return images;
 }
 
-async function readImageMessage(req: FastifyRequest) {
+/** 读带图片的消息表单（群聊也用） */
+export async function readImageMessage(req: FastifyRequest) {
   let content: string | undefined;
   let invalid: HttpError | undefined;
   const images: UploadedImage[] = [];

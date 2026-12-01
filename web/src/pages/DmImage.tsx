@@ -9,7 +9,7 @@ export const DM_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 async function getPrivateImage(path: string, signal: AbortSignal) {
   const token = getToken();
-  if (!token || !/^\/dm\/messages\/\d+\/images\/\d+$/.test(path)) throw new Error('图片不可用');
+  if (!token || !/^\/(dm|groups)\/messages\/\d+\/images\/\d+$/.test(path)) throw new Error('图片不可用');
   const response = await fetch(`${API_BASE}/api${path}`, {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',

@@ -321,6 +321,19 @@ CREATE TABLE IF NOT EXISTS chat_group_messages (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chat_group_messages ON chat_group_messages(group_id, id);
+CREATE TABLE IF NOT EXISTS chat_group_message_images (
+  message_id INTEGER NOT NULL REFERENCES chat_group_messages(id) ON DELETE CASCADE,
+  position   INTEGER NOT NULL,
+  filename   TEXT NOT NULL UNIQUE,
+  PRIMARY KEY (message_id, position)
+);
+-- 自己退群的人：别人不能再把他拉回来（他自己可以用群号重新加入）
+CREATE TABLE IF NOT EXISTS chat_group_left (
+  group_id   INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (group_id, user_id)
+) WITHOUT ROWID;
 
 -- 小游戏房间。对局本身在内存里；这张表记押注房间的状态，服务重启时把没打完的押注退回去
 -- status：waiting 等人 | playing 进行中 | finished 打完 | cancelled 取消（押注已退）

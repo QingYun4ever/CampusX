@@ -770,11 +770,12 @@ export interface GroupSummary {
   name: string;
   members: number;
   unread: number;
-  last: { id: number; kind: string; senderName: string; content: string; deleted: boolean; blocked: boolean; createdAt: number } | null;
+  last: { id: number; kind: string; senderName: string; content: string; deleted: boolean; blocked: boolean; images: boolean; createdAt: number } | null;
   lastActivityAt: number;
 }
 export interface GroupMessage {
   id: number;
+  images: string[];
   kind: 'text' | 'system';
   sender: User | null;
   content: string;

@@ -2,21 +2,23 @@
  * 私密群聊：和私信同一套界面。群不会出现在任何公开的地方，
  * 群主把群号（或 /groups/群号 链接）和密码发给想拉进来的人，对方输对密码就能加入。
  */
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Clock, Copy, Crown, Lock, LogOut, Send, Settings, Trash2, Undo2, UserMinus, Users } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Check, Clock, Copy, Crown, ImagePlus, Lock, LogOut, Minus, Plus, Search, Send, Settings, Trash2, Undo2, Users, X } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { PlainText } from '../components/PostCard';
 import { Avatar, Empty, Field, Modal, Spinner, Tabs, toast, Verified } from '../components/ui';
-import { api, type GroupInfo, type GroupMember, type GroupMessage, type GroupMessagesPage, type GroupPreview, type GroupSummary } from '../lib/api';
+import { api, type GroupInfo, type GroupMember, type GroupMessage, type GroupMessagesPage, type GroupPreview, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { useEscape } from '../lib/escape';
 import { dayKey, dayLabel, hm } from './chat-time';
+import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './DmImage';
+import './dm-media.css';
 
 const MESSAGE_MAX_LENGTH = 2000;
 
-type LocalMessage = GroupMessage & { pending?: boolean; failed?: boolean };
+type LocalMessage = GroupMessage & { pending?: boolean; failed?: boolean; localImages?: File[] };
 
 const inviteLink = (id: number) => `${location.origin}/groups/${id}`;
 
@@ -183,13 +185,102 @@ function JoinCard({ id, onJoined }: { id: number; onJoined: () => void }) {
   );
 }
 
-/* ---------- 群设置 ---------- */
+/* ---------- 群聊信息：上面成员，下面群管理 ---------- */
+
+/** 搜同学、勾选，一次拉进群 */
+function PullMembers({ group, memberIds, onDone }: { group: GroupInfo; memberIds: Set<number>; onDone: (added: number) => void }) {
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<User[]>([]);
+  const [busy, setBusy] = useState(false);
+  const kw = q.trim();
+  const r = useQuery({
+    queryKey: ['group-pull-search', kw],
+    queryFn: () => api<Page<User>>(`/search?type=users&q=${encodeURIComponent(kw)}`),
+    enabled: !!kw,
+  });
+  const toggle = (u: User) => setPicked((l) => (l.some((x) => x.id === u.id) ? l.filter((x) => x.id !== u.id) : l.length >= 20 ? l : [...l, u]));
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const res = await api<{ added: string[]; skipped: string[] }>(`/groups/${group.id}/members`, { body: { userIds: picked.map((u) => u.id) } });
+      if (res.added.length) toast(`已拉进 ${res.added.length} 人`);
+      if (res.skipped.length) toast(`${res.skipped.join('、')} 没拉进来（对方退过群、被移出、拉黑了或加的群太多）`, 'error');
+      onDone(res.added.length);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const users = (r.data?.items ?? []).filter((u) => !memberIds.has(u.id));
+  return (
+    <div className="group-pull">
+      <div className="modal-body" style={{ paddingBottom: 8 }}>
+        <label className="search-box">
+          <Search size={18} />
+          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索名字、用户名或班级" aria-label="搜索同学" />
+        </label>
+        {picked.length > 0 && (
+          <div className="group-pull-picked">
+            {picked.map((u) => (
+              <button key={u.id} className="group-pull-chip" onClick={() => toggle(u)} title="取消选择">
+                <Avatar src={u.avatar} name={u.displayName} size={22} />
+                <span className="ellipsis">{u.displayName}</span>
+                <X size={13} />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="group-pull-list">
+        {!kw ? (
+          <p className="muted center small" style={{ padding: '12px 16px 20px' }}>
+            输入名字找到要拉进群的同学，可以一次选多个
+          </p>
+        ) : r.isPending ? (
+          <Spinner />
+        ) : !users.length ? (
+          <Empty title="没找到" />
+        ) : (
+          users.map((u) => {
+            const on = picked.some((x) => x.id === u.id);
+            return (
+              <button key={u.id} className={`user-row group-pull-row ${on ? 'on' : ''}`} onClick={() => toggle(u)} aria-pressed={on}>
+                <Avatar src={u.avatar} name={u.displayName} size={40} decoration={u.avatarDecoration} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="name">
+                    <span className="ellipsis" data-admin={u.role === 'admin' || undefined}>{u.displayName}</span>
+                    <Verified user={u} size={15} />
+                  </div>
+                  <div className="muted small ellipsis">
+                    @{u.username}
+                    {u.className && ` · ${u.className}`}
+                  </div>
+                </div>
+                <i className="group-pull-check" aria-hidden>
+                  {on && <Check size={14} strokeWidth={3} />}
+                </i>
+              </button>
+            );
+          })
+        )}
+      </div>
+      <div className="modal-body group-pull-foot">
+        <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy || !picked.length} onClick={submit}>
+          拉进群{picked.length ? `（${picked.length}）` : ''}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClose: () => void; onChanged: (g: GroupInfo | null) => void }) {
   const me = useMe();
   const nav = useNavigate();
   const qc = useQueryClient();
   const members = useQuery({ queryKey: ['group-members', group.id], queryFn: () => api<GroupMember[]>(`/groups/${group.id}/members`) });
+  const [view, setView] = useState<'info' | 'pull'>('info');
+  const [removing, setRemoving] = useState(false);
   const [name, setName] = useState(group.name);
   const [about, setAbout] = useState(group.about);
   const [password, setPassword] = useState('');
@@ -217,7 +308,7 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
     }
   };
   const dissolve = async () => {
-    if (!confirm('解散后所有消息都会删除，不能恢复。确定解散？')) return;
+    if (!confirm('解散后所有消息和图片都会删除，不能恢复。确定解散？')) return;
     try {
       await api(`/groups/${group.id}`, { method: 'DELETE' });
       qc.invalidateQueries({ queryKey: ['groups'] });
@@ -227,7 +318,7 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
     }
   };
   const kick = async (m: GroupMember) => {
-    if (!confirm(`把 ${m.displayName} 移出群聊？移出后对方不能再用群号加回来。`)) return;
+    if (!confirm(`把 ${m.displayName} 移出群聊？移出后对方不能再用群号加回来（你可以再把他拉回来）。`)) return;
     try {
       await api(`/groups/${group.id}/members/${m.id}`, { method: 'DELETE' });
       members.refetch();
@@ -236,22 +327,108 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
       toast((e as Error).message, 'error');
     }
   };
+  const list = members.data ?? [];
+
+  if (view === 'pull') {
+    return (
+      <Modal title="拉人进群" onClose={onClose} className="group-settings">
+        <button className="btn btn-text sm group-back" onClick={() => setView('info')}>
+          <ArrowLeft size={15} /> 返回群聊信息
+        </button>
+        <PullMembers
+          group={group}
+          memberIds={new Set(list.map((m) => m.id))}
+          onDone={(added) => {
+            if (!added) return;
+            members.refetch();
+            onChanged({ ...group, memberCount: group.memberCount + added });
+            setView('info');
+          }}
+        />
+      </Modal>
+    );
+  }
+
   return (
-    <Modal title="群设置" onClose={onClose} className="group-settings">
-      <div className="modal-body group-form">
+    <Modal title="群聊信息" onClose={onClose} className="group-settings">
+      <div className="group-info-head">
+        <span className="group-ava md" aria-hidden>
+          {group.name.slice(0, 1)}
+        </span>
+        <div style={{ minWidth: 0 }}>
+          <b className="ellipsis">{group.name}</b>
+          <span className="muted small">
+            群号 {group.id} · {group.memberCount} 人{group.hasPassword ? ' · 有入群密码' : ''}
+          </span>
+        </div>
+      </div>
+
+      <section className="group-section">
+        <h3 className="group-section-title">
+          <Users size={16} /> 成员（{list.length || group.memberCount}）
+          {removing && <span className="muted small">点头像移出</span>}
+        </h3>
+        {members.isPending ? (
+          <Spinner />
+        ) : (
+          <div className="group-grid">
+            {list.map((m) =>
+              removing && m.id !== me.id ? (
+                <button key={m.id} className="group-tile removable" onClick={() => kick(m)} aria-label={`移出 ${m.displayName}`}>
+                  <span className="group-tile-ava">
+                    <Avatar src={m.avatar} name={m.displayName} size={48} decoration={m.avatarDecoration} />
+                    <i className="group-tile-x">
+                      <Minus size={12} strokeWidth={3} />
+                    </i>
+                  </span>
+                  <span className="ellipsis">{m.displayName}</span>
+                </button>
+              ) : (
+                <Link key={m.id} to={`/u/${m.username}`} className="group-tile" onClick={onClose}>
+                  <span className="group-tile-ava">
+                    <Avatar src={m.avatar} name={m.displayName} size={48} decoration={m.avatarDecoration} />
+                    {m.owner && (
+                      <i className="group-tile-crown" title="群主">
+                        <Crown size={11} />
+                      </i>
+                    )}
+                  </span>
+                  <span className="ellipsis">{m.displayName}</span>
+                </Link>
+              ),
+            )}
+            {!removing && (
+              <button className="group-tile" onClick={() => setView('pull')} aria-label="拉人进群">
+                <span className="group-tile-add">
+                  <Plus size={22} />
+                </span>
+                <span>拉人</span>
+              </button>
+            )}
+            {group.owner && list.length > 1 && (
+              <button className="group-tile" onClick={() => setRemoving((v) => !v)} aria-label={removing ? '完成' : '移出成员'}>
+                <span className={`group-tile-add ${removing ? 'on' : ''}`}>{removing ? <Check size={22} /> : <Minus size={22} />}</span>
+                <span>{removing ? '完成' : '移出'}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="group-section group-form">
+        <h3 className="group-section-title">
+          <Settings size={16} /> 群管理
+        </h3>
         <div className="group-invite">
           <span>
             群号 <b>{group.id}</b>
             {group.hasPassword ? ' · 已设密码' : ' · 没设密码，知道群号就能进'}
           </span>
-          <button
-            className="btn btn-outline sm"
-            onClick={() => navigator.clipboard.writeText(inviteLink(group.id)).then(() => toast('邀请链接已复制'))}
-          >
+          <button className="btn btn-outline sm" onClick={() => navigator.clipboard.writeText(inviteLink(group.id)).then(() => toast('邀请链接已复制'))}>
             <Copy size={15} /> 复制邀请链接
           </button>
         </div>
-        {group.owner && (
+        {group.owner ? (
           <>
             <Field label="群名" maxLength={30} counter value={name} onChange={setName} />
             <Field label="群简介" multiline maxLength={200} counter value={about} onChange={setAbout} />
@@ -260,15 +437,11 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
               disabled={!name.trim() || (name.trim() === group.name && about.trim() === group.about)}
               onClick={() => save({ name: name.trim(), about: about.trim() })}
             >
-              保存
+              保存群资料
             </button>
-            <Field label={group.hasPassword ? '新的入群密码' : '设置入群密码'} type="password" maxLength={32} value={password} onChange={setPassword} hint="4–32 位" />
+            <Field label={group.hasPassword ? '新的入群密码' : '设置入群密码'} type="password" maxLength={32} value={password} onChange={setPassword} hint="4–32 位；改密码不影响已经在群里的人，拉人进群不需要密码" />
             <div className="group-row-btns">
-              <button
-                className="btn btn-primary sm"
-                disabled={password.length < 4}
-                onClick={async () => (await save({ password }, '密码已更新')) && setPassword('')}
-              >
+              <button className="btn btn-primary sm" disabled={password.length < 4} onClick={async () => (await save({ password }, '密码已更新')) && setPassword('')}>
                 {group.hasPassword ? '修改密码' : '设置密码'}
               </button>
               {group.hasPassword && (
@@ -277,53 +450,24 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
                 </button>
               )}
             </div>
-            <p className="muted small">改密码不会影响已经在群里的人。</p>
+          </>
+        ) : (
+          <>
+            {group.about && <p className="group-about-text">{group.about}</p>}
+            <p className="muted small">群名、简介和入群密码由群主管理。</p>
           </>
         )}
-        <h3 className="group-members-title">
-          <Users size={16} /> 成员（{members.data?.length ?? group.memberCount}）
-        </h3>
-      </div>
-      {members.isPending ? (
-        <Spinner />
-      ) : (
-        <div className="group-members">
-          {members.data?.map((m) => (
-            <div key={m.id} className="user-row">
-              <Link to={`/u/${m.username}`} onClick={onClose}>
-                <Avatar src={m.avatar} name={m.displayName} size={36} decoration={m.avatarDecoration} />
-              </Link>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="name">
-                  <span className="ellipsis" data-admin={m.role === 'admin' || undefined}>{m.displayName}</span>
-                  <Verified user={m} size={14} />
-                  {m.owner && (
-                    <span className="group-owner-tag">
-                      <Crown size={12} /> 群主
-                    </span>
-                  )}
-                </div>
-                <div className="muted small ellipsis">@{m.username}</div>
-              </div>
-              {group.owner && m.id !== me.id && (
-                <button className="icon-btn" onClick={() => kick(m)} aria-label={`移出 ${m.displayName}`} title="移出群聊">
-                  <UserMinus size={18} />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="modal-body group-danger">
-        <button className="btn btn-outline sm danger" onClick={leave}>
-          <LogOut size={15} /> 退出群聊
-        </button>
-        {group.owner && (
-          <button className="btn btn-outline sm danger" onClick={dissolve}>
-            <Trash2 size={15} /> 解散群聊
+        <div className="group-danger">
+          <button className="btn btn-outline sm danger" onClick={leave}>
+            <LogOut size={15} /> 退出群聊
           </button>
-        )}
-      </div>
+          {group.owner && (
+            <button className="btn btn-outline sm danger" onClick={dissolve}>
+              <Trash2 size={15} /> 解散群聊
+            </button>
+          )}
+        </div>
+      </section>
     </Modal>
   );
 }
@@ -343,6 +487,8 @@ export function GroupChatView({ groupId }: { groupId: number }) {
   const [notMember, setNotMember] = useState(false);
   const [error, setError] = useState('');
   const [draft, setDraft] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [settings, setSettings] = useState(false);
   const [ctx, setCtx] = useState<Ctx>(null);
   const [reload, setReload] = useState(0);
@@ -491,9 +637,11 @@ export function GroupChatView({ groupId }: { groupId: number }) {
 
   const send = async (retry?: LocalMessage) => {
     const text = retry ? retry.content : draft.trim();
-    if (!text) return;
+    const attachments = retry ? retry.localImages : files;
+    if (!text && !attachments?.length) return;
     if (!retry) {
       setDraft('');
+      setFiles([]);
       emojiRange.current = null;
     }
     const temp: LocalMessage = {
@@ -501,6 +649,8 @@ export function GroupChatView({ groupId }: { groupId: number }) {
       kind: 'text',
       sender: me,
       content: text,
+      images: [],
+      localImages: attachments?.length ? attachments : undefined,
       deleted: false,
       blocked: false,
       createdAt: retry?.createdAt ?? Date.now(),
@@ -509,7 +659,13 @@ export function GroupChatView({ groupId }: { groupId: number }) {
     stick.current = true;
     setMsgs((m) => (retry ? m.map((x) => (x.id === retry.id ? temp : x)) : [...m, temp]));
     try {
-      const real = await api<GroupMessage>(`/groups/${groupId}/messages`, { body: { content: text } });
+      let form: FormData | undefined;
+      if (attachments?.length) {
+        form = new FormData();
+        form.set('content', text);
+        for (const file of attachments) form.append('images', file);
+      }
+      const real = await api<GroupMessage>(`/groups/${groupId}/messages`, form ? { form } : { body: { content: text } });
       setMsgs((m) => merge(m.filter((x) => x.id !== temp.id), [real]));
       qc.invalidateQueries({ queryKey: ['groups'] });
     } catch (e) {
@@ -518,13 +674,23 @@ export function GroupChatView({ groupId }: { groupId: number }) {
     }
   };
 
+  const chooseImages = (e: ChangeEvent<HTMLInputElement>) => {
+    const chosen = Array.from(e.currentTarget.files ?? []);
+    e.currentTarget.value = '';
+    const accepted = chosen.filter((file) => DM_IMAGE_TYPES.includes(file.type) && file.size > 0 && file.size <= DM_IMAGE_MAX_BYTES);
+    const slots = DM_IMAGE_LIMIT - files.length;
+    if (accepted.length) setFiles([...files, ...accepted.slice(0, slots)]);
+    if (accepted.length < chosen.length) toast('请选择不超过 8 MiB 的 JPG、PNG、WebP 或 GIF 图片', 'error');
+    if (accepted.length > slots) toast(`每条消息最多可发 ${DM_IMAGE_LIMIT} 张图片`, 'error');
+  };
+
   const recall = async (m: GroupMessage) => {
     setCtx(null);
     const mine = m.sender?.id === me.id;
     if (!confirm(mine ? '撤回这条消息？' : `删除 ${m.sender?.displayName} 的这条消息？`)) return;
     try {
       await api(`/groups/${groupId}/messages/${m.id}`, { method: 'DELETE' });
-      setMsgs((l) => l.map((x) => (x.id === m.id ? { ...x, deleted: true, content: '' } : x)));
+      setMsgs((l) => l.map((x) => (x.id === m.id ? { ...x, deleted: true, content: '', images: [] } : x)));
     } catch (e) {
       toast((e as Error).message, 'error');
     }
@@ -569,7 +735,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
     );
   }
 
-  const canSend = !loading && !!draft.trim();
+  const canSend = !loading && (!!draft.trim() || files.length > 0);
 
   return (
     <section className="dm-chat">
@@ -592,7 +758,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
           </button>
         )}
         {group && (
-          <button className="icon-btn" style={{ marginLeft: 'auto' }} onClick={() => setSettings(true)} aria-label="群设置" title="群设置">
+          <button className="icon-btn" style={{ marginLeft: 'auto' }} onClick={() => setSettings(true)} aria-label="群聊信息" title="群聊信息">
             <Settings size={20} />
           </button>
         )}
@@ -650,7 +816,16 @@ export function GroupChatView({ groupId }: { groupId: number }) {
                         <i>你已拉黑这位同学，消息不显示</i>
                       </span>
                     ) : (
-                      <PlainText text={m.content} />
+                      <>
+                        {!!(m.localImages ?? m.images).length && (
+                          <div className="dm-image-grid" data-single={(m.localImages ?? m.images).length === 1 || undefined}>
+                            {(m.localImages ?? m.images).map((source, index) => (
+                              <DmImage key={index} source={source} number={index + 1} />
+                            ))}
+                          </div>
+                        )}
+                        {m.content && <PlainText text={m.content} />}
+                      </>
                     )}
                     <span className="dm-meta">
                       {hm(m.createdAt)}
@@ -662,6 +837,11 @@ export function GroupChatView({ groupId }: { groupId: number }) {
                         ) : m.pending ? (
                           <Clock size={13} />
                         ) : null)}
+                      {(mine || group?.owner) && !m.deleted && !m.pending && !m.failed && !!m.images.length && (
+                        <button type="button" className="dm-image-recall" onClick={() => recall(m)} aria-label="撤回图片消息" title={mine ? '撤回消息' : '删除消息'}>
+                          <Undo2 size={15} />
+                        </button>
+                      )}
                     </span>
                   </div>
                 );
@@ -693,7 +873,25 @@ export function GroupChatView({ groupId }: { groupId: number }) {
           if (canSend) send();
         }}
       >
+        {files.length > 0 && (
+          <div className="dm-draft-images" aria-label="待发送图片">
+            {files.map((file, index) => (
+              <DmImage key={index} source={file} number={index + 1} onRemove={() => setFiles((list) => list.filter((_, i) => i !== index))} />
+            ))}
+          </div>
+        )}
         <div className="dm-compose-row">
+          <input ref={fileInput} type="file" accept={DM_IMAGE_TYPES.join(',')} multiple hidden onChange={chooseImages} />
+          <button
+            type="button"
+            className="icon-btn accent"
+            disabled={loading || files.length >= DM_IMAGE_LIMIT}
+            onClick={() => fileInput.current?.click()}
+            aria-label="添加图片"
+            title="添加图片"
+          >
+            <ImagePlus size={20} />
+          </button>
           <EmojiPicker
             className="icon-btn accent"
             disabled={loading}
