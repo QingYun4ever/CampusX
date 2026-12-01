@@ -6,10 +6,8 @@
  * 前端记住看过的序号，新事件按顺序排开播放：
  * - 出牌：牌从那个人的座位（或者我手里那张的位置）飞到弃牌堆，落地之前弃牌堆先不显示它；
  * - 摸牌 / 罚摸：牌背从牌堆飞过去，我摸到的会在半路翻成正面；
- * - 变色：从弃牌堆扩散一圈那个颜色的光，整张桌子的环境光跟着换色（CSS @property 过渡）；
- * - 跳过 / 报单 / 抓 / 超时：座位上冒气泡，被罚的人头像抖一下；
- * - 赢了：撒一把四色晶片（canvas）。
- * 飞行动画用 Web Animations API，倒计时圈用注册过的 CSS 自定义属性 + 负延迟，不用每帧 setState。
+ * - 跳过 / 反转 / 报单 / 抓 / 超时：座位上冒个小标签，被罚的人头像抖一下。
+ * 样式保持和站里其它页面一致（浅色、平面），不做发光和花哨的特效。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -18,8 +16,8 @@ import { Bot, Copy, Crown, DoorOpen, Hand, History, LogOut, Minus, Play, Plus, R
 import { CrystalIcon } from '../../components/Crystal';
 import { Avatar, Empty, Modal, Spinner, toast, TopBar } from '../../components/ui';
 import { api, type GameCard, type GameEvent, type GameRoomView, type Gem } from '../../lib/api';
-import { CardBack, CardFace, cardLabel, FACE_ORDER, GEM_COLORS, GEM_NAMES, GemShape, GEMS, isWild, type CardSize } from './cards';
-import { buzz, reducedMotion, setSoundOn, sfx, shardBurst, soundOn } from './fx';
+import { CardBack, CardFace, cardLabel, FACE_ORDER, GEM_NAMES, GemDot, GEMS, isWild, type CardSize } from './cards';
+import { buzz, reducedMotion, setSoundOn, sfx, soundOn } from './fx';
 import '../games.css';
 import './table.css';
 
@@ -115,12 +113,6 @@ interface Bubble {
   text: string;
   tone: 'info' | 'bad' | 'warn' | 'good';
 }
-interface Wave {
-  id: number;
-  at: Pt;
-  color: string;
-  delay: number;
-}
 
 const centerOf = (el: Element | null | undefined): Pt | null => {
   if (!el) return null;
@@ -187,10 +179,8 @@ export function GameRoom() {
   const playedFrom = useRef<Pt | null>(null);
   const [flights, setFlights] = useState<Flight[]>([]);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
-  const [waves, setWaves] = useState<Wave[]>([]);
   const [flying, setFlying] = useState<Set<number>>(() => new Set());
   const [shakes, setShakes] = useState<Record<number, number>>({});
-  const [spins, setSpins] = useState(0);
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
   const lastSeq = useRef<number | null>(null);
   const prevHand = useRef<GameCard[]>([]);
@@ -244,7 +234,8 @@ export function GameRoom() {
     const hide = new Set<number>();
     const added: Flight[] = [];
     const drawnForMe = me >= 0 ? newCards(before, room.hand) : [];
-    if (drawnForMe.length) {
+    // 开局发的一手牌不算「刚摸到」
+    if (drawnForMe.length && before.length && !news.some((e) => e.kind === 'start')) {
       const keys = new Set(drawnForMe.map(cardKey));
       setFresh(keys);
       later(1800, () => setFresh(new Set()));
@@ -292,11 +283,6 @@ export function GameRoom() {
             if (isWild(card)) sfx.wild();
             else sfx.play();
           });
-          if (isWild(card) && card.gem && discard) {
-            const w = { id: ++fxId.current, at: discard, color: GEM_COLORS[card.gem], delay: at };
-            setWaves((l) => [...l, w]);
-            later(at + 1000, () => setWaves((l) => l.filter((x) => x.id !== w.id)));
-          }
           delay += 340;
           break;
         }
@@ -331,10 +317,8 @@ export function GameRoom() {
           delay += 160;
           break;
         case 'reverse':
-          later(delay, () => {
-            setSpins((n) => n + 1);
-            sfx.reverse();
-          });
+          bubble(e.seat, '反转', 'info', delay);
+          later(delay, sfx.reverse);
           delay += 160;
           break;
         case 'pass':
@@ -372,8 +356,6 @@ export function GameRoom() {
         case 'win': {
           const at = delay + 500;
           later(at, () => {
-            const p = e.seat === me ? centerOf(handEl.current) : seatPoint(e.seat);
-            if (p) shardBurst(p.x, p.y, Object.values(GEM_COLORS));
             if (e.seat === me) sfx.win();
             else if (me >= 0) sfx.lose();
           });
@@ -493,8 +475,6 @@ export function GameRoom() {
   // 对手按出牌顺序从我的下家开始，沿着桌子上半圈摆
   const order = room.seats.map((_, i) => i);
   const others = inRoom ? [...order.slice(me + 1), ...order.slice(0, me)] : order;
-  const spread = others.length === 1 ? 0 : 220;
-  const ambient = room.top?.gem ? GEM_COLORS[room.top.gem] : '#a78bfa';
   const recent = (room.recent ?? []).filter((r) => !flying.has(r.seq));
   const turnName = room.turn >= 0 ? room.seats[room.turn]?.name : '';
   const lastLog = room.log.at(-1);
@@ -532,70 +512,59 @@ export function GameRoom() {
         <Empty title="房间已经解散">押注已原样退回。</Empty>
       ) : (
         <>
-          <div className="felt" style={{ '--amb': ambient } as CSSProperties}>
-            <div className="felt-rim" aria-hidden />
-            <svg className={`dir-ring ${room.clockwise ? 'cw' : 'ccw'}`} viewBox="0 0 200 120" preserveAspectRatio="none" aria-hidden key={`ring-${spins}`}>
-              <ellipse cx="100" cy="60" rx="96" ry="56" className="dir-track" />
-              <ellipse cx="100" cy="60" rx="96" ry="56" className="dir-flow" pathLength={100} />
-            </svg>
-
-            {others.map((i, k) => {
-              const angle = others.length === 1 ? 270 : 160 + ((k + 1) * spread) / (others.length + 1);
-              const rad = (angle * Math.PI) / 180;
-              const s = room.seats[i];
-              const active = playing && room.turn === i;
-              return (
-                <div
-                  key={i}
-                  ref={(el) => {
-                    if (el) seatEls.current.set(i, el);
-                    else seatEls.current.delete(i);
-                  }}
-                  className={`seat ${active ? 'active' : ''} ${s.left ? 'gone' : ''} ${s.cards === 1 && playing ? 'last-card' : ''}`}
-                  style={{ left: `${50 + 41 * Math.cos(rad)}%`, top: `${47 + 34 * Math.sin(rad)}%` }}
-                >
-                  <div className="seat-ava">
-                    {active && <TimerRing leftMs={leftMs} totalMs={Math.max(room.turnMs, leftMs)} deadline={room.deadline} />}
-                    <span key={shakes[i] ?? 0} className={shakes[i] ? 'shake' : ''}>
-                      <Avatar src={s.avatar} name={s.name} size={44} decoration={s.decoration} />
+          <div className="table">
+            <div className="table-seats">
+              {others.map((i) => {
+                const s = room.seats[i];
+                const active = playing && room.turn === i;
+                return (
+                  <div
+                    key={i}
+                    ref={(el) => {
+                      if (el) seatEls.current.set(i, el);
+                      else seatEls.current.delete(i);
+                    }}
+                    className={`seat ${active ? 'active' : ''} ${s.left ? 'gone' : ''}`}
+                  >
+                    <div className="seat-ava">
+                      {active && <TimerRing leftMs={leftMs} totalMs={Math.max(room.turnMs, leftMs)} deadline={room.deadline} />}
+                      <span key={shakes[i] ?? 0} className={shakes[i] ? 'shake' : ''}>
+                        <Avatar src={s.avatar} name={s.name} size={40} decoration={s.decoration} />
+                      </span>
+                      {s.bot && (
+                        <span className="seat-bot" title="机器人">
+                          <Bot size={11} />
+                        </span>
+                      )}
+                    </div>
+                    <span className="seat-name ellipsis">{s.name}</span>
+                    <span className="seat-hand" aria-label={`${s.cards} 张牌`}>
+                      <CardBack size="sm" />
+                      <b className={`seat-count ${s.cards === 1 && playing ? 'last' : ''}`}>{s.cards}</b>
                     </span>
-                    {s.bot && (
-                      <span className="seat-bot" title="机器人">
-                        <Bot size={11} />
-                      </span>
+                    <span className="seat-tags">
+                      {i === nextSeat && playing && <span className="seat-tag">下家</span>}
+                      {s.cards === 1 && s.yelled && <span className="seat-tag yell">报单</span>}
+                      {s.auto && !s.bot && <span className="seat-tag">{s.left ? '已离开' : '托管'}</span>}
+                    </span>
+                    {playing && inRoom && room.catchable.includes(i) && (
+                      <button className="seat-catch" disabled={sending} onClick={() => move({ type: 'catch', seat: i })}>
+                        <Hand size={13} /> 抓
+                      </button>
                     )}
+                    {bubbles
+                      .filter((b) => b.seat === i)
+                      .map((b) => (
+                        <span key={b.id} className={`bubble ${b.tone}`}>
+                          {b.text}
+                        </span>
+                      ))}
                   </div>
-                  <span className="seat-name ellipsis">
-                    {i === nextSeat && <i className="seat-next">下家</i>}
-                    {s.name}
-                  </span>
-                  <span className="seat-hand" aria-label={`${s.cards} 张牌`}>
-                    {Array.from({ length: Math.min(s.cards, 7) }, (_, c) => (
-                      <CardBack key={c} size="xs" style={{ '--c': c - (Math.min(s.cards, 7) - 1) / 2 } as CSSProperties} />
-                    ))}
-                    <b className="seat-count">{s.cards}</b>
-                  </span>
-                  <span className="seat-tags">
-                    {s.cards === 1 && s.yelled && <span className="seat-tag yell">报单</span>}
-                    {s.auto && !s.bot && <span className="seat-tag">{s.left ? '已离开' : '托管'}</span>}
-                  </span>
-                  {playing && inRoom && room.catchable.includes(i) && (
-                    <button className="seat-catch" disabled={sending} onClick={() => move({ type: 'catch', seat: i })}>
-                      <Hand size={13} /> 抓
-                    </button>
-                  )}
-                  {bubbles
-                    .filter((b) => b.seat === i)
-                    .map((b) => (
-                      <span key={b.id} className={`bubble ${b.tone}`}>
-                        {b.text}
-                      </span>
-                    ))}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
 
-            <div className="felt-center">
+            <div className="table-center">
               <button
                 ref={pileEl}
                 className={`pile ${canDraw ? 'ready' : ''}`}
@@ -604,45 +573,44 @@ export function GameRoom() {
                 aria-label={`摸一张牌（牌堆剩 ${room.pile} 张）`}
                 title={canDraw ? '摸一张' : `牌堆剩 ${room.pile} 张`}
               >
-                {Array.from({ length: Math.max(1, Math.min(5, Math.ceil(room.pile / 12))) }, (_, k) => (
+                {Array.from({ length: Math.max(1, Math.min(4, Math.ceil(room.pile / 15))) }, (_, k) => (
                   <CardBack key={k} size="lg" className="pile-card" style={{ '--k': k } as CSSProperties} />
                 ))}
-                <span className="pile-count">{room.pile}</span>
-                {canDraw && <span className="pile-hint">摸牌</span>}
               </button>
               <div className="discard" ref={discardEl}>
-                {recent.map((r, k) => (
+                {recent.slice(-3).map((r, k, list) => (
                   <CardFace
                     key={r.seq}
                     card={r.card}
                     size="lg"
-                    className={`discard-card ${k === recent.length - 1 ? 'top' : ''}`}
-                    style={{ '--r': `${jitter(r.seq, 1, 14)}deg`, '--dx': `${jitter(r.seq, 2, 6)}px`, '--dy': `${jitter(r.seq, 3, 5)}px`, zIndex: k } as CSSProperties}
+                    className={`discard-card ${k === list.length - 1 ? 'top' : ''}`}
+                    style={{ '--r': `${jitter(r.seq, 1, 8)}deg`, zIndex: k } as CSSProperties}
                   />
                 ))}
               </div>
             </div>
 
-            <div className="felt-hud">
+            <div className="table-info">
+              <span className="muted small">牌堆 {room.pile} 张</span>
               {room.top?.gem && (
-                <span className={`hud-chip color gem-${room.top.gem}`} key={room.top.gem}>
-                  <GemShape gem={room.top.gem} className="hud-gem" />
+                <span className={`table-color gem-${room.top.gem}`}>
+                  <GemDot gem={room.top.gem} size={10} />
                   {GEM_NAMES[room.top.gem]}色
                 </span>
               )}
-              <span className="hud-chip" title={room.clockwise ? '顺时针' : '逆时针'}>
-                {room.clockwise ? <RotateCw size={14} /> : <RotateCcw size={14} />}
+              <span className="table-dir muted small" title={room.clockwise ? '顺时针' : '逆时针'}>
+                {room.clockwise ? <RotateCw size={13} /> : <RotateCcw size={13} />}
                 {room.clockwise ? '顺时针' : '逆时针'}
               </span>
             </div>
             {lastLog && (
-              <div className="felt-ticker" key={room.log.length + lastLog} aria-live="polite">
+              <div className="table-ticker" aria-live="polite">
                 {lastLog}
               </div>
             )}
 
             {showLog && (
-              <div className="felt-log">
+              <div className="table-log">
                 {room.log
                   .slice()
                   .reverse()
@@ -720,9 +688,6 @@ export function GameRoom() {
         {flights.map((f) => (
           <FlyingCard key={f.id} f={f} onDone={landed} />
         ))}
-        {waves.map((w) => (
-          <span key={w.id} className="fx-wave" style={{ left: w.at.x, top: w.at.y, '--c': w.color, animationDelay: `${w.delay}ms` } as CSSProperties} />
-        ))}
       </div>
 
       {picking !== null && (
@@ -752,7 +717,7 @@ function TimerRing({ leftMs, totalMs, deadline }: { leftMs: number; totalMs: num
   );
 }
 
-/* ---------------- 手牌：扇形，点一下或往上拖出牌 ---------------- */
+/* ---------------- 手牌：一排，点一下或往上拖出牌 ---------------- */
 
 function HandFan({
   hand,
@@ -785,11 +750,7 @@ function HandFan({
 
   const n = hand.length;
   const cw = width >= 560 ? 82 : 66;
-  const mid = (n - 1) / 2;
-  const step = Math.min(5, 36 / Math.max(n, 1));
-  // 两边的牌转过去会往外偏一点，留出这段距离
-  const swing = Math.sin((mid * step * Math.PI) / 180) * cw * 1.4 * 1.1;
-  const pad = 12 + swing;
+  const pad = 14;
   const avail = width - pad * 2;
   let gap = n > 1 ? (avail - cw) / (n - 1) : 0;
   gap = Math.max(cw * 0.34, Math.min(gap, cw * 0.82));
@@ -831,13 +792,7 @@ function HandFan({
     <div className={`hand ${myTurn ? 'live' : ''}`} ref={innerRef} style={{ '--cw': `${cw}px` } as CSSProperties}>
       <div key={shake} className={`hand-inner ${shake ? 'shake' : ''}`} style={{ width: Math.max(total + pad * 2, width) }}>
         {hand.map(({ card, index, ok }, i) => {
-          const off = i - mid;
-          const style = {
-            left: start + i * gap,
-            '--rot': `${off * step}deg`,
-            '--ty': `${Math.abs(off) * Math.abs(off) * step * 0.32}px`,
-            zIndex: i + 1,
-          } as CSSProperties;
+          const style = { left: start + i * gap, zIndex: i + 1 } as CSSProperties;
           const can = myTurn && ok && !disabled;
           return (
             <button
@@ -886,7 +841,7 @@ function GemPicker({ hand, onClose, onPick }: { hand: GameCard[]; onClose: () =>
       <div className="modal-body gem-picker-grid">
         {GEMS.map((g) => (
           <button key={g} className={`gem-pick gem-${g} ${g === best && count(g) ? 'best' : ''}`} onClick={() => onPick(g)}>
-            <GemShape gem={g} className="gem-pick-shape" />
+            <GemDot gem={g} size={28} />
             <b>{GEM_NAMES[g]}</b>
             <span>手里 {count(g)} 张</span>
           </button>

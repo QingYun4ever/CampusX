@@ -1,9 +1,7 @@
 /**
- * 牌桌特效：
+ * 牌桌的声音和震动：
  * - 音效：用 Web Audio 现场合成（没有音频文件），默认开，可以关；
- * - 晶片礼花：赢了的时候在 canvas 上撒一把四色碎晶；
- * - 震动：轮到自己时手机轻震一下。
- * 系统开了「减少动态效果」时，礼花和震动都不做。
+ * - 震动：轮到自己时手机轻震一下（系统开了「减少动态效果」时不震）。
  */
 
 const SOUND_KEY = 'game-sound';
@@ -122,75 +120,4 @@ export function buzz(ms = 30) {
   } catch {
     /* 不支持就算了 */
   }
-}
-
-/** 晶片礼花：从 (x, y) 往上喷一把，落下去消失。返回清理函数 */
-export function shardBurst(x: number, y: number, colors: string[], count = 90) {
-  if (reducedMotion()) return () => {};
-  const canvas = document.createElement('canvas');
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = innerWidth * dpr;
-  canvas.height = innerHeight * dpr;
-  canvas.className = 'fx-canvas';
-  document.body.appendChild(canvas);
-  const c = canvas.getContext('2d')!;
-  c.scale(dpr, dpr);
-  const parts = Array.from({ length: count }, () => {
-    const angle = -Math.PI / 2 + (Math.random() - 0.5) * 2.2;
-    const speed = 6 + Math.random() * 9;
-    return {
-      x,
-      y,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      r: Math.random() * Math.PI,
-      vr: (Math.random() - 0.5) * 0.4,
-      s: 5 + Math.random() * 7,
-      color: colors[Math.floor(Math.random() * colors.length)],
-      flat: Math.random(),
-    };
-  });
-  let frame = 0;
-  let raf = 0;
-  const draw = () => {
-    frame++;
-    c.clearRect(0, 0, innerWidth, innerHeight);
-    for (const p of parts) {
-      p.vy += 0.32;
-      p.vx *= 0.99;
-      p.x += p.vx;
-      p.y += p.vy;
-      p.r += p.vr;
-      const fade = Math.max(0, 1 - Math.max(0, frame - 70) / 60);
-      c.save();
-      c.globalAlpha = fade;
-      c.translate(p.x, p.y);
-      c.rotate(p.r);
-      // 翻转的晶片：宽度随时间变化
-      c.scale(Math.abs(Math.cos(frame * 0.12 + p.flat * 6)) * 0.8 + 0.2, 1);
-      c.fillStyle = p.color;
-      c.beginPath();
-      c.moveTo(0, -p.s);
-      c.lineTo(p.s * 0.6, 0);
-      c.lineTo(0, p.s);
-      c.lineTo(-p.s * 0.6, 0);
-      c.closePath();
-      c.fill();
-      c.fillStyle = 'rgba(255,255,255,0.55)';
-      c.beginPath();
-      c.moveTo(0, -p.s);
-      c.lineTo(p.s * 0.6, 0);
-      c.lineTo(0, 0);
-      c.closePath();
-      c.fill();
-      c.restore();
-    }
-    if (frame < 130) raf = requestAnimationFrame(draw);
-    else canvas.remove();
-  };
-  raf = requestAnimationFrame(draw);
-  return () => {
-    cancelAnimationFrame(raf);
-    canvas.remove();
-  };
 }

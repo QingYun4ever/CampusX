@@ -1,215 +1,130 @@
-/* ---------- 晶牌：牌面 + 牌桌 ---------- */
+/* ---------- 晶牌：牌面 + 牌桌（浅色、平面，和站里其它页面一致） ---------- */
 
-/* 注册过的自定义属性才能做过渡 / 动画：环境光颜色、倒计时进度、全息光泽角度 */
-@property --amb {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #a78bfa;
-}
+/* 倒计时圈的进度要能做动画，得先注册 */
 @property --p {
   syntax: '<number>';
   inherits: false;
   initial-value: 1;
 }
-@property --tc {
-  syntax: '<color>';
-  inherits: false;
-  initial-value: #34d399;
-}
-@property --holo {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
 
 .gem-rose {
-  --g0: #3f0716;
-  --g1: #be123c;
-  --g2: #fb7185;
+  --g: #e11d48;
 }
 .gem-violet {
-  --g0: #1f0c4a;
-  --g1: #6d28d9;
-  --g2: #a78bfa;
+  --g: #7c3aed;
 }
 .gem-teal {
-  --g0: #032a26;
-  --g1: #0f766e;
-  --g2: #2dd4bf;
+  --g: #0d9488;
 }
 .gem-amber {
-  --g0: #3d1c03;
-  --g1: #b45309;
-  --g2: #fbbf24;
+  --g: #d97706;
 }
 
-/* 牌：深色丝绒底，中间一颗切割宝石 */
+/* 牌：白边 + 纯色底，中间白色六边形 */
 .ccard {
-  --w: 64px;
+  --w: 62px;
   position: relative;
   flex: none;
   display: inline-block;
   width: var(--w);
   aspect-ratio: 5 / 7;
-  border-radius: calc(var(--w) * 0.13);
-  overflow: hidden;
-  isolation: isolate;
-  background:
-    radial-gradient(120% 70% at 50% -5%, color-mix(in srgb, var(--g1, #6d28d9) 75%, transparent), transparent 72%),
-    radial-gradient(110% 60% at 50% 110%, color-mix(in srgb, var(--g1, #6d28d9) 45%, transparent), transparent 70%),
-    var(--g0, #120f1f);
+  border-radius: calc(var(--w) * 0.12);
+  background: #fff;
   box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.16) inset,
-    0 calc(var(--w) * 0.03) calc(var(--w) * 0.1) rgb(0 0 0 / 0.38);
+    0 0 0 1px rgb(0 0 0 / 0.08),
+    0 1px 3px rgb(0 0 0 / 0.18);
   color: #fff;
-  font-weight: 900;
+  font-weight: 800;
   line-height: 1;
   user-select: none;
   -webkit-user-select: none;
 }
 .ccard-xs {
-  --w: 15px;
-  border-radius: 3px;
+  --w: 14px;
+  border-radius: 2px;
 }
 .ccard-sm {
-  --w: 26px;
+  --w: 24px;
+  border-radius: 4px;
 }
 .ccard-lg {
-  --w: 84px;
+  --w: 78px;
 }
 .ccard-xl {
-  --w: 104px;
+  --w: 96px;
 }
-.ccard-frame {
+.ccard-panel {
   position: absolute;
-  inset: calc(var(--w) * 0.055);
-  border-radius: calc(var(--w) * 0.085);
-  border: 1px solid color-mix(in srgb, var(--g2, #c4b5fd) 50%, transparent);
-  pointer-events: none;
-}
-.ccard-xs .ccard-frame {
-  display: none;
-}
-.ccard-gem {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 80%;
-  height: auto;
-  translate: -50% -50%;
-  filter: drop-shadow(0 calc(var(--w) * 0.03) calc(var(--w) * 0.05) rgb(0 0 0 / 0.5));
-}
-.ccard-mark {
-  position: absolute;
-  inset: 0;
+  inset: calc(var(--w) * 0.07);
   display: grid;
   place-items: center;
-  font-size: calc(var(--w) * 0.42);
-  letter-spacing: -0.04em;
-  text-shadow:
-    0 0 calc(var(--w) * 0.06) rgb(0 0 0 / 0.75),
-    0 calc(var(--w) * 0.02) 0 rgb(0 0 0 / 0.45);
-  -webkit-text-stroke: calc(var(--w) * 0.014) rgb(0 0 0 / 0.35);
-  paint-order: stroke fill;
+  border-radius: calc(var(--w) * 0.08);
+  background: var(--g, #374151);
 }
-.ccard-mark svg {
-  filter: drop-shadow(0 0 calc(var(--w) * 0.035) rgb(0 0 0 / 0.8));
+.ccard-xs .ccard-panel,
+.ccard-sm .ccard-panel {
+  inset: 2px;
+  border-radius: 2px;
 }
-.ccard-xs .ccard-mark,
-.ccard-xs .ccard-gem {
-  display: none;
+.ccard-gem {
+  display: grid;
+  place-items: center;
+  width: 64%;
+  aspect-ratio: 1 / 1.12;
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+  background: #fff;
+  color: var(--g, #374151);
+  font-size: calc(var(--w) * 0.34);
+  letter-spacing: -0.03em;
 }
 .ccard-corner {
   position: absolute;
   display: flex;
-  font-size: calc(var(--w) * 0.16);
-  color: var(--g2, #e9d5ff);
-  text-shadow: 0 1px 1px rgb(0 0 0 / 0.5);
+  font-size: calc(var(--w) * 0.15);
 }
 .ccard-corner.tl {
-  top: 9%;
-  left: 11%;
+  top: 6%;
+  left: 8%;
 }
 .ccard-corner.br {
-  right: 11%;
-  bottom: 9%;
+  right: 8%;
+  bottom: 6%;
   rotate: 180deg;
 }
 
-/* 变色牌：黑曜石底 + 流动的全息光泽 */
-.ccard-wild {
-  --g0: #0d0b16;
-  --g1: #3b2a6b;
-  --g2: #e9d5ff;
+/* 变色牌：深色底，中间是四色宝石；出过之后底色变成选的颜色 */
+.ccard-wild .ccard-panel {
+  background: #1f2937;
 }
-.ccard-wild.picked.gem-rose,
-.ccard-wild.picked.gem-violet,
-.ccard-wild.picked.gem-teal,
-.ccard-wild.picked.gem-amber {
-  box-shadow:
-    0 0 0 2px var(--g2) inset,
-    0 0 calc(var(--w) * 0.2) color-mix(in srgb, var(--g2) 70%, transparent),
-    0 calc(var(--w) * 0.03) calc(var(--w) * 0.1) rgb(0 0 0 / 0.38);
+.ccard-wild.picked .ccard-panel {
+  background: var(--g);
 }
-.ccard-holo {
-  position: absolute;
-  inset: 0;
-  background: conic-gradient(from var(--holo) at 50% 50%, #fb7185, #fbbf24, #2dd4bf, #a78bfa, #fb7185);
-  mix-blend-mode: color-dodge;
-  opacity: 0.32;
-  animation: holo-spin 5s linear infinite;
-  pointer-events: none;
-}
-@keyframes holo-spin {
-  to {
-    --holo: 360deg;
-  }
-}
-.ccard-picked-gem {
-  position: absolute;
-  top: 7%;
-  right: 8%;
-  width: 28%;
-  filter: drop-shadow(0 0 4px rgb(0 0 0 / 0.6));
-}
-.ccard-sm .ccard-picked-gem,
-.ccard-xs .ccard-picked-gem,
-.ccard-sm .ccard-holo,
-.ccard-xs .ccard-holo {
-  display: none;
+.ccard-wild .ccard-gem {
+  background: conic-gradient(#e11d48 0 25%, #d97706 0 50%, #0d9488 0 75%, #7c3aed 0);
+  color: #fff;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
 }
 
-/* 牌背：靛紫底 + 菱形格纹，中间一颗紫水晶 */
-.ccard-back {
-  --g2: #c4b5fd;
+/* 牌背 */
+.ccard-back .ccard-panel {
   background:
-    repeating-conic-gradient(from 45deg, rgb(255 255 255 / 0.06) 0 25%, transparent 0 50%) 50% 50% / calc(var(--w) * 0.2) calc(var(--w) * 0.2),
-    radial-gradient(circle at 50% 40%, #4c1d95, #170b33 85%);
+    repeating-linear-gradient(45deg, rgb(255 255 255 / 0.07) 0 4px, transparent 4px 9px),
+    #4c1d95;
 }
-.ccard-back-emblem {
-  position: absolute;
-  left: 50%;
-  top: 50%;
+.ccard-back-gem {
   display: grid;
   place-items: center;
-  width: 44%;
+  width: 54%;
   aspect-ratio: 1;
-  translate: -50% -50%;
-  rotate: 45deg;
-  border-radius: 20%;
-  background: linear-gradient(135deg, #f5f3ff, #c4b5fd);
-  box-shadow: 0 0 calc(var(--w) * 0.18) rgb(167 139 250 / 0.7);
+  border-radius: 50%;
+  background: #fff;
 }
-.ccard-back-emblem > * {
-  rotate: -45deg;
-}
-.ccard-xs .ccard-back-emblem,
-.ccard-sm .ccard-back-emblem {
-  width: 40%;
-  box-shadow: none;
-}
-.ccard-xs .ccard-back-emblem > * {
-  display: none;
+
+.gem-dot {
+  display: inline-block;
+  flex: none;
+  border-radius: 50%;
+  background: var(--g);
 }
 
 /* ---------- 牌桌 ---------- */
@@ -226,466 +141,300 @@
 .table-top-actions .icon-btn.on {
   color: var(--accent);
 }
-
-/* 桌面：深色丝绒，环境光随当前颜色变 */
-.felt {
-  --amb: #a78bfa;
+.table {
   position: relative;
   flex: 1;
-  min-height: 380px;
-  margin: 6px 8px 0;
-  border-radius: 40px;
-  overflow: hidden;
-  color: #fff;
-  background:
-    radial-gradient(ellipse 70% 55% at 50% 56%, color-mix(in oklab, var(--amb) 34%, #1b1636) 0%, transparent 70%),
-    radial-gradient(circle at 50% 50%, #191430, #0c0a17 85%);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.06) inset,
-    0 0 60px rgb(0 0 0 / 0.55) inset,
-    0 8px 24px rgb(0 0 0 / 0.18);
-  transition: --amb 0.7s ease;
+  display: flex;
+  flex-direction: column;
 }
-.felt-rim {
-  position: absolute;
-  inset: 10% 5% 8%;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--amb) 30%, transparent);
-  box-shadow:
-    0 0 40px color-mix(in srgb, var(--amb) 18%, transparent),
-    0 0 40px color-mix(in srgb, var(--amb) 12%, transparent) inset;
-  pointer-events: none;
+.table-center {
+  margin-top: auto;
 }
-/* 出牌方向：沿着椭圆流动的虚线 */
-.dir-ring {
-  position: absolute;
-  left: 50%;
-  top: 56%;
-  width: min(80%, 460px);
-  height: 46%;
-  translate: -50% -50%;
-  overflow: visible;
-  pointer-events: none;
-  color: var(--amb);
-}
-.dir-ring ellipse {
-  fill: none;
-  vector-effect: non-scaling-stroke;
-}
-.dir-track {
-  stroke: rgb(255 255 255 / 0.06);
-  stroke-width: 10;
-}
-.dir-flow {
-  stroke: currentColor;
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-dasharray: 0.6 5.65;
-  opacity: 0.75;
-  animation: dir-flow 6s linear infinite;
-}
-.dir-ring.ccw .dir-flow {
-  animation-direction: reverse;
-}
-@keyframes dir-flow {
-  to {
-    stroke-dashoffset: -100;
-  }
-}
-/* 反转：一闪 */
-.dir-ring {
-  animation: dir-flash 0.7s ease-out;
-}
-@keyframes dir-flash {
-  from {
-    filter: drop-shadow(0 0 12px currentColor) brightness(2);
-    scale: 1.08;
-  }
+.table-ticker {
+  margin-bottom: auto;
 }
 
-/* 座位 */
+/* 对手：一排 */
+.table-seats {
+  display: flex;
+  justify-content: safe center;
+  gap: 4px;
+  padding: 12px 8px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 .seat {
-  position: absolute;
-  z-index: 2;
-  width: 78px;
-  translate: -50% -50%;
+  position: relative;
+  flex: 0 0 74px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  text-align: center;
-  transition: opacity 0.3s;
+  gap: 3px;
+  padding: 8px 4px 6px;
+  border-radius: 14px;
+  transition: background-color 0.2s;
+}
+.seat.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .seat.gone {
-  opacity: 0.5;
+  opacity: 0.55;
 }
 .seat-ava {
   position: relative;
   display: grid;
   place-items: center;
-  width: 54px;
-  height: 54px;
+  padding: 3px;
   border-radius: 50%;
-  transition: box-shadow 0.3s, scale 0.3s;
-}
-.seat.active .seat-ava {
-  scale: 1.08;
-  box-shadow: 0 0 24px color-mix(in srgb, var(--amb) 75%, transparent);
-}
-.seat.last-card .seat-ava::after {
-  content: '';
-  position: absolute;
-  inset: -6px;
-  border-radius: 50%;
-  border: 2px solid #f43f5e;
-  animation: last-pulse 1s ease-in-out infinite;
-}
-@keyframes last-pulse {
-  50% {
-    scale: 1.12;
-    opacity: 0.3;
-  }
 }
 .timer-ring {
   position: absolute;
-  inset: -4px;
+  inset: 0;
   border-radius: 50%;
-  background: conic-gradient(var(--tc) calc(var(--p) * 1turn), rgb(255 255 255 / 0.12) 0);
-  -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
-  mask: radial-gradient(circle closest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
+  background: conic-gradient(var(--accent) calc(var(--p) * 1turn), transparent 0);
+  -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  mask: radial-gradient(circle closest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
   animation-name: timer;
   animation-timing-function: linear;
   animation-fill-mode: both;
 }
 @keyframes timer {
-  0% {
+  from {
     --p: 1;
-    --tc: #34d399;
   }
-  60% {
-    --tc: #fbbf24;
-  }
-  100% {
+  to {
     --p: 0;
-    --tc: #f43f5e;
   }
 }
 .seat-bot {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  right: -2px;
+  bottom: -2px;
   display: grid;
   place-items: center;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #2a2444;
-  color: #ddd6fe;
-  border: 2px solid #120f22;
+  background: var(--bg-3, #333);
+  color: var(--text);
+  border: 2px solid var(--bg);
 }
 .seat-name {
   max-width: 100%;
-  font-size: 12px;
-  font-weight: 700;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
+  font-size: 12.5px;
+  font-weight: 600;
 }
-.seat-next {
-  margin-right: 3px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--amb) 40%, transparent);
-  font-size: 10px;
-  font-style: normal;
-}
-/* 对手手牌：一小把扇形牌背 + 张数 */
 .seat-hand {
   position: relative;
-  display: flex;
-  justify-content: center;
-  height: 24px;
-  width: 64px;
-}
-.seat-hand .ccard {
-  position: absolute;
-  left: 50%;
-  bottom: 0;
-  translate: -50% 0;
-  transform-origin: 50% 150%;
-  rotate: calc(var(--c) * 9deg);
+  display: inline-flex;
+  margin: 2px 8px 0 0;
 }
 .seat-count {
   position: absolute;
-  right: -2px;
-  bottom: -4px;
+  right: -12px;
+  bottom: -5px;
   min-width: 18px;
   height: 18px;
   padding: 0 4px;
   border-radius: 9px;
-  background: #fff;
-  color: #1b1530;
+  background: var(--text, #0f1419);
+  color: var(--bg, #fff);
   font-size: 11px;
   line-height: 18px;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.4);
+  text-align: center;
 }
-.seat.last-card .seat-count {
-  background: #f43f5e;
+.seat-count.last {
+  background: #e11d48;
   color: #fff;
 }
 .seat-tags {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 3px;
-  min-height: 0;
 }
 .seat-tags:empty {
   display: none;
 }
-.felt .seat-tag {
-  background: rgb(255 255 255 / 0.12);
-  color: inherit;
-}
-.felt .seat-tag.yell {
-  background: #f43f5e;
-  color: #fff;
-}
 .seat-catch {
   position: absolute;
-  top: -6px;
-  right: -4px;
-  z-index: 3;
+  top: 2px;
+  right: 0;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
-  background: #f43f5e;
+  background: #e11d48;
   color: #fff;
   font-size: 12px;
   font-weight: 800;
-  box-shadow: 0 0 14px rgb(244 63 94 / 0.7);
-  animation: catch-pulse 0.7s ease-in-out infinite alternate;
+  animation: catch-pulse 0.8s ease-in-out infinite alternate;
 }
 @keyframes catch-pulse {
   to {
-    scale: 1.14;
+    scale: 1.1;
   }
 }
 .shake {
   display: inline-block;
-  animation: shake 0.5s ease;
+  animation: shake 0.45s ease;
 }
 @keyframes shake {
-  20%,
-  60% {
-    translate: -5px 0;
+  25%,
+  75% {
+    translate: -4px 0;
   }
-  40%,
-  80% {
-    translate: 5px 0;
+  50% {
+    translate: 4px 0;
   }
 }
 
-/* 气泡：报单、跳过、+2…… */
+/* 小标签：+2、跳过、报单…… 在头像上停一下就消失 */
 .bubble {
   position: absolute;
   left: 50%;
-  top: -8px;
-  z-index: 6;
-  translate: -50% -100%;
-  padding: 3px 10px;
+  top: 4px;
+  z-index: 3;
+  translate: -50% 0;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: #fff;
-  color: #1b1530;
-  font-size: 13px;
-  font-weight: 900;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 12px;
+  font-weight: 700;
   white-space: nowrap;
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
   pointer-events: none;
   animation:
-    bubble-in 0.35s cubic-bezier(0.3, 1.7, 0.5, 1) both,
-    bubble-out 0.3s ease-in 1.35s forwards;
+    bubble-in 0.2s ease both,
+    bubble-out 0.25s ease-in 1.4s forwards;
 }
 .bubble.bad {
-  background: #f43f5e;
+  background: #e11d48;
   color: #fff;
-  font-size: 15px;
 }
 .bubble.warn {
-  background: #fbbf24;
-  color: #3b2200;
+  background: #d97706;
+  color: #fff;
 }
 .bubble.good {
-  background: #34d399;
-  color: #052e21;
+  background: #059669;
+  color: #fff;
 }
 @keyframes bubble-in {
   from {
-    scale: 0.3;
     opacity: 0;
+    translate: -50% 4px;
   }
 }
 @keyframes bubble-out {
   to {
     opacity: 0;
-    translate: -50% -140%;
   }
 }
 
 /* 中间：牌堆 + 弃牌堆 */
-.felt-center {
-  position: absolute;
-  left: 50%;
-  top: 56%;
-  z-index: 1;
-  translate: -50% -50%;
+.table-center {
   display: flex;
   align-items: center;
-  gap: 30px;
+  justify-content: center;
+  gap: 32px;
+  padding: 22px 16px 12px;
 }
 .pile {
   position: relative;
-  width: 84px;
+  width: 78px;
   aspect-ratio: 5 / 7;
-  border-radius: 11px;
+  border-radius: 10px;
   cursor: default;
 }
 .pile:not(:disabled) {
   cursor: pointer;
 }
 .pile-card {
-  position: absolute;
+  position: absolute !important;
   inset: 0;
-  translate: calc(var(--k) * -1.6px) calc(var(--k) * -1.6px);
+  translate: calc(var(--k) * -2px) calc(var(--k) * -2px);
 }
-.pile.ready .pile-card:last-of-type {
+.pile.ready .pile-card:last-child {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   animation: pile-hint 1.2s ease-in-out infinite;
-  box-shadow: 0 0 0 2px #fff inset, 0 0 22px color-mix(in srgb, var(--amb) 80%, transparent);
 }
 @keyframes pile-hint {
   50% {
-    translate: -6px -12px;
+    translate: -6px -10px;
   }
-}
-.pile-count {
-  position: absolute;
-  left: 50%;
-  bottom: -22px;
-  translate: -50% 0;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: rgb(255 255 255 / 0.65);
-  white-space: nowrap;
-}
-.pile-hint {
-  position: absolute;
-  left: 50%;
-  top: -24px;
-  translate: -50% 0;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: #fff;
-  color: #1b1530;
-  font-size: 12px;
-  font-weight: 800;
-  white-space: nowrap;
 }
 .discard {
   position: relative;
-  width: 84px;
+  width: 78px;
   aspect-ratio: 5 / 7;
 }
 .discard-card {
   position: absolute !important;
   inset: 0;
-  translate: var(--dx) var(--dy);
   rotate: var(--r);
-  animation: land 0.28s cubic-bezier(0.2, 1.5, 0.4, 1);
-}
-.discard-card:not(.top) {
-  filter: brightness(0.7) saturate(0.85);
 }
 .discard-card.top {
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.25) inset,
-    0 0 26px color-mix(in srgb, var(--amb) 65%, transparent),
-    0 6px 16px rgb(0 0 0 / 0.5);
+  animation: card-in 0.25s ease;
 }
-@keyframes land {
+@keyframes card-in {
   from {
-    scale: 1.12;
+    scale: 1.15;
   }
 }
 
-/* 底部提示：现在的颜色、方向、最近一句战况 */
-.felt-hud {
-  position: absolute;
-  left: 50%;
-  bottom: 44px;
-  translate: -50% 0;
+.table-info {
   display: flex;
-  gap: 6px;
-  white-space: nowrap;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 4px 16px;
 }
-.hud-chip {
+.table-color {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 10px 3px 8px;
+  gap: 5px;
+  padding: 2px 10px;
   border-radius: 999px;
-  background: rgb(255 255 255 / 0.1);
-  backdrop-filter: blur(6px);
-  font-size: 12.5px;
+  background: var(--g);
+  color: #fff;
+  font-size: 12px;
   font-weight: 700;
 }
-.hud-chip.color {
-  background: color-mix(in srgb, var(--g1) 55%, rgb(0 0 0 / 0.3));
-  box-shadow: 0 0 16px color-mix(in srgb, var(--g2) 45%, transparent);
-  animation: land 0.4s cubic-bezier(0.2, 1.5, 0.4, 1);
+.table-color .gem-dot {
+  background: #fff;
 }
-.hud-gem {
-  width: 16px;
-  height: 16px;
+.table-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
-.felt-ticker {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 14px;
-  overflow: hidden;
-  color: rgb(255 255 255 / 0.72);
-  font-size: 12.5px;
+.table-ticker {
+  padding: 6px 16px 10px;
+  font-size: 13.5px;
+  font-weight: 600;
   text-align: center;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  animation: ticker-in 0.35s ease;
 }
-@keyframes ticker-in {
-  from {
-    opacity: 0;
-    translate: 0 6px;
-  }
-}
-.felt-log {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  z-index: 8;
+.table-log {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  max-height: 46%;
-  overflow-y: auto;
+  max-height: 200px;
+  margin: 0 12px 10px;
   padding: 10px 12px;
-  border-radius: 14px;
-  background: rgb(12 10 24 / 0.88);
-  backdrop-filter: blur(8px);
+  overflow-y: auto;
+  border-radius: 12px;
+  background: var(--bg-2);
+  color: var(--text-2);
   font-size: 13px;
-  color: rgb(255 255 255 / 0.85);
-  animation: ticker-in 0.2s ease;
 }
-.felt-log span:first-child {
-  color: #fff;
-  font-weight: 700;
+.table-log span:first-child {
+  color: var(--text);
+  font-weight: 600;
 }
 
 /* ---------- 我 ---------- */
@@ -693,23 +442,25 @@
   position: sticky;
   bottom: 0;
   z-index: 5;
-  padding: 6px 0 calc(6px + var(--safe-bottom, 0px));
-  background: var(--bg);
-  transition: box-shadow 0.3s;
+  margin-top: auto;
+  padding: 8px 0 calc(8px + var(--safe-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: var(--blur);
 }
 .me-area.my-turn {
-  box-shadow: 0 -10px 30px -12px color-mix(in srgb, var(--accent) 60%, transparent);
+  border-top-color: var(--accent);
+  box-shadow: 0 -2px 0 color-mix(in srgb, var(--accent) 50%, transparent);
 }
 .me-area > .bubble.me {
-  top: 4px;
-  translate: -50% -100%;
+  top: -12px;
 }
 .me-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 42px;
+  min-height: 36px;
   padding: 0 14px;
 }
 .me-status {
@@ -734,17 +485,13 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   font-size: 13px;
 }
-.me-clock .timer-ring {
-  inset: 0;
-}
 .me-clock.hurry b {
-  color: #f43f5e;
-  animation: catch-pulse 0.5s ease-in-out infinite alternate;
+  color: #e11d48;
 }
 .me-actions {
   display: flex;
@@ -753,21 +500,19 @@
   flex: none;
 }
 .yell-btn {
-  border: 1.5px solid #f43f5e;
-  color: #f43f5e;
+  border: 1.5px solid #e11d48;
+  color: #e11d48;
   font-weight: 800;
 }
 .yell-btn.urgent {
-  background: #f43f5e;
+  background: #e11d48;
   color: #fff;
-  box-shadow: 0 0 16px rgb(244 63 94 / 0.6);
-  animation: catch-pulse 0.6s ease-in-out infinite alternate;
 }
 
-/* 手牌：扇形 */
+/* 手牌：一排，牌多了互相叠一点，还放不下就横着滑；点一下或往上拖出牌 */
 .hand {
   position: relative;
-  height: calc(var(--cw) * 1.4 + 36px);
+  height: calc(var(--cw) * 1.4 + 26px);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -784,12 +529,9 @@
   position: absolute;
   bottom: 4px;
   padding: 0;
-  border-radius: calc(var(--cw) * 0.13);
-  transform-origin: 50% 160%;
-  transform: translate(var(--dx, 0px), calc(var(--ty) + var(--lift) + var(--dy, 0px))) rotate(var(--rot));
-  transition:
-    transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1),
-    filter 0.2s;
+  border-radius: calc(var(--cw) * 0.12);
+  transform: translate(var(--dx, 0px), calc(var(--lift) + var(--dy, 0px)));
+  transition: transform 0.18s ease;
   touch-action: pan-x;
   -webkit-tap-highlight-color: transparent;
 }
@@ -797,47 +539,42 @@
   cursor: default;
 }
 .hand-card.ok {
-  --lift: -14px;
-  cursor: grab;
+  --lift: -10px;
+  cursor: pointer;
 }
 .hand-card.ok .ccard {
   box-shadow:
-    0 0 0 2px rgb(255 255 255 / 0.85) inset,
-    0 0 18px color-mix(in srgb, var(--g2, #fff) 55%, transparent),
-    0 8px 18px rgb(0 0 0 / 0.35);
+    0 0 0 1px rgb(0 0 0 / 0.08),
+    0 6px 12px rgb(0 0 0 / 0.22);
 }
 .hand-card.ok:hover,
 .hand-card.ok:focus-visible {
-  --lift: -30px;
-  z-index: 99 !important;
+  --lift: -18px;
 }
-.hand-card.dim .ccard {
-  filter: brightness(0.5) saturate(0.55);
+.hand-card.dim .ccard::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(255 255 255 / 0.55);
 }
 .hand-card.dragging {
   z-index: 100 !important;
-  cursor: grabbing;
   transition: none;
 }
-.hand-card.dragging .ccard {
-  scale: 1.1;
-}
 .hand-card.fresh .ccard {
-  animation: fresh-glow 1.6s ease-out;
+  animation: fresh-in 0.4s ease;
 }
-@keyframes fresh-glow {
-  0%,
-  40% {
-    box-shadow:
-      0 0 0 3px #fff inset,
-      0 0 26px #fff;
+@keyframes fresh-in {
+  from {
+    translate: 0 -16px;
   }
 }
 .hand-inner.shake {
-  animation: shake 0.5s ease;
+  animation: shake 0.45s ease;
 }
 
-/* ---------- 特效层 ---------- */
+/* ---------- 飞牌 ---------- */
 .fx-layer {
   position: fixed;
   inset: 0;
@@ -849,13 +586,12 @@
   position: absolute;
   left: 0;
   top: 0;
-  will-change: transform;
   perspective: 600px;
 }
 .fx-flip {
   display: grid;
   transform-style: preserve-3d;
-  animation: card-flip 0.38s ease both;
+  animation: card-flip 0.3s ease both;
 }
 .fx-flip > * {
   grid-area: 1 / 1;
@@ -865,43 +601,9 @@
   transform: rotateY(180deg);
 }
 @keyframes card-flip {
-  from {
-    transform: rotateY(0deg);
-  }
   to {
     transform: rotateY(180deg);
   }
-}
-.fx-wave {
-  position: absolute;
-  width: 60px;
-  height: 60px;
-  margin: -30px 0 0 -30px;
-  border-radius: 50%;
-  border: 3px solid var(--c);
-  box-shadow:
-    0 0 30px var(--c),
-    0 0 30px var(--c) inset;
-  opacity: 0;
-  animation: wave 0.9s ease-out both;
-}
-@keyframes wave {
-  from {
-    scale: 0.5;
-    opacity: 1;
-  }
-  to {
-    scale: 8;
-    opacity: 0;
-  }
-}
-.fx-canvas {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
 }
 
 /* ---------- 选颜色 ---------- */
@@ -911,57 +613,32 @@
   gap: 10px;
 }
 .gem-pick {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   padding: 14px 8px 12px;
-  border-radius: 16px;
-  background: radial-gradient(circle at 50% 30%, var(--g1), var(--g0));
+  border-radius: 14px;
+  background: var(--g);
   color: #fff;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
-  transition:
-    transform 0.15s,
-    box-shadow 0.15s;
 }
-.gem-pick:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 0 22px color-mix(in srgb, var(--g2) 60%, transparent);
-}
-.gem-pick.best::after {
-  content: '推荐';
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 0 6px;
-  border-radius: 999px;
+.gem-pick .gem-dot {
   background: #fff;
-  color: var(--g1);
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 18px;
-  text-shadow: none;
-}
-.gem-pick-shape {
-  width: 48px;
-  height: 48px;
-  filter: drop-shadow(0 3px 6px rgb(0 0 0 / 0.4));
+  opacity: 0.9;
 }
 .gem-pick b {
   font-size: 16px;
 }
-.gem-pick span {
+.gem-pick span:last-child {
   font-size: 12px;
-  opacity: 0.8;
+  opacity: 0.85;
+}
+.gem-pick.best {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
 }
 
 /* ---------- 结算 ---------- */
-.game-over-card.won {
-  background:
-    radial-gradient(circle at 50% 0%, rgb(251 191 36 / 0.22), transparent 60%),
-    var(--bg);
-}
 .game-rank {
   width: 100%;
   margin: 4px 0 0;
@@ -976,20 +653,12 @@
   padding: 6px 8px;
   border-radius: 10px;
   font-size: 14px;
-  animation: rank-in 0.35s ease both;
-  animation-delay: calc(var(--k) * 70ms + 150ms);
 }
 .game-rank li.me {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .game-rank li.winner .rank-cards {
-  color: #f59e0b;
-}
-@keyframes rank-in {
-  from {
-    opacity: 0;
-    translate: 0 8px;
-  }
+  color: #d97706;
 }
 .rank-no {
   width: 18px;
@@ -1018,31 +687,17 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 0.3);
-}
-
-/* 等人：座位一个个弹出来 */
-.waiting-seat {
-  animation: rank-in 0.35s ease both;
-  animation-delay: calc(var(--i, 0) * 60ms);
 }
 
 @media (min-width: 700px) {
-  .felt {
-    min-height: 460px;
-  }
   .seat {
-    width: 92px;
+    flex-basis: 86px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dir-flow,
-  .ccard-holo,
-  .pile.ready .pile-card:last-of-type,
-  .seat.last-card .seat-ava::after,
-  .seat-catch,
-  .yell-btn.urgent {
+  .pile.ready .pile-card:last-child,
+  .seat-catch {
     animation: none;
   }
 }
