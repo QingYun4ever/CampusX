@@ -366,6 +366,14 @@ textarea:focus-visible {
   top: -6px;
   left: 14px;
 }
+/* 首页右上角的通知铃铛（手机） */
+.topbar-bell {
+  margin-right: -8px;
+  color: var(--text);
+}
+.topbar-bell .nav-ico .badge {
+  left: 12px;
+}
 .badge {
   min-width: 18px;
   height: 18px;

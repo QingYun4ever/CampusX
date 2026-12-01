@@ -429,6 +429,10 @@ export interface Post {
   pinned: boolean;
   /** 首页里插进来的推流帖子 */
   boosted?: boolean;
+  /** 正在全站置顶 */
+  sitePin?: boolean;
+  /** 首页最上面放的全站置顶帖（我还没看过） */
+  sitePinned?: boolean;
   /** 刚发的帖子参加了活动（已提交审核），审核通过后能拿到的紫水晶 */
   eventEntries?: { title: string; reward: number }[];
   /** 我是这条帖子所在吧的吧主 / 吧务 */

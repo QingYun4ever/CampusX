@@ -285,6 +285,19 @@ CREATE TABLE IF NOT EXISTS post_views (
   PRIMARY KEY (post_id, user_id)
 ) WITHOUT ROWID;
 
+-- 全站置顶（管理员）：每个人首页最上面出现一次，看过（露出一半）就不再置顶
+CREATE TABLE IF NOT EXISTS site_pins (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  pinned_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS site_pin_views (
+  post_id    INTEGER NOT NULL REFERENCES site_pins(post_id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+) WITHOUT ROWID;
+
 -- 私信
 CREATE TABLE IF NOT EXISTS dm_messages (
   id           INTEGER PRIMARY KEY,

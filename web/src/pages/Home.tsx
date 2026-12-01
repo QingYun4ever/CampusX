@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, Bell } from 'lucide-react';
 import { Composer } from '../components/Composer';
 import { Announcements } from '../components/SiteStatus';
 import { EventCards } from '../components/EventCards';
 import { Feed } from '../components/Feed';
 import { Logo } from '../components/Logo';
-import { useAccountSheet } from '../components/Layout';
+import { Badge, useAccountSheet, useUnread } from '../components/Layout';
 import { Avatar, Empty, Tabs, TopBar } from '../components/ui';
 import { api, type Page, type Post } from '../lib/api';
 import { useMe } from '../lib/auth';
@@ -62,6 +62,7 @@ function NewPostsPill({ tab }: { tab: Tab }) {
 
 export function Home() {
   const openAccount = useAccountSheet();
+  const unread = useUnread().data;
   const me = useMe();
   const [tab, setTab] = useState<Tab>(() => {
     // 从「关注的人发了新帖」通知点进来
@@ -92,7 +93,13 @@ export function Home() {
           <span className="topbar-logo">
             <Logo size={26} />
           </span>
-          <span style={{ width: 32 }} />
+          {/* 手机上通知放在首页右上角，底栏不再放 */}
+          <Link to="/notifications" className="icon-btn topbar-bell" aria-label="通知">
+            <span className="nav-ico">
+              <Bell size={22} />
+              <Badge n={unread} />
+            </span>
+          </Link>
         </div>
         <Tabs
           value={tab}
@@ -113,8 +120,8 @@ export function Home() {
       <Feed
         key={tab}
         queryKey={['feed', tab]}
-        // promo=1：允许插推流帖子；顶部「有新帖子」的轮询不带，不算曝光
-        path={tab === 'following' ? '/feed?tab=following' : `/feed?tab=${tab}&promo=1`}
+        // promo=1：允许插推流帖子（「关注」里不插）和全站置顶；顶部「有新帖子」的轮询不带，不算曝光
+        path={`/feed?tab=${tab}&promo=1`}
         empty={
           tab === 'following' ? (
             <Empty

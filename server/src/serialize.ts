@@ -80,6 +80,7 @@ SELECT p.id, p.author_id, p.board_id, p.parent_id, p.root_id, p.repost_of, p.con
      FROM reactions r WHERE r.post_id = p.id GROUP BY r.emoji ORDER BY n DESC, first
   )) AS reactions,
   p.pinned_at,
+  EXISTS(SELECT 1 FROM site_pins sp0 WHERE sp0.post_id = p.id) AS site_pin,
   q.post_id AS quote_post_id, q.quoted_id,
   ${publicPost('p')} AS can_quote,
   CASE WHEN p.board_id IS NULL THEN NULL
@@ -146,6 +147,10 @@ export interface PostDTO {
   pinned: boolean;
   /** 首页里插进来的推流帖子 */
   boosted?: boolean;
+  /** 正在全站置顶（管理员菜单里显示「取消全站置顶」用） */
+  sitePin: boolean;
+  /** 首页最上面放的全站置顶帖（这个人还没看过） */
+  sitePinned?: boolean;
   /** 当前用户是这条帖子所在吧的吧主 / 吧务（可以置顶、删除） */
   canModerate: boolean;
   repostOf: PostDTO | null;
@@ -217,6 +222,7 @@ function serializeRow(r: Row, quotes: Map<number, QuotePreview>): PostDTO {
           users: x.users ?? [],
         })),
     pinned: !!r.pinned_at,
+    sitePin: !!r.site_pin,
     canModerate: !!r.board_manager,
     repostOf: null,
     canQuote: !!r.can_quote,

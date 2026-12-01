@@ -80,6 +80,7 @@ export function removePost(id: number, byOther: boolean) {
     revokeCrystalsForPost(id);
   }
   run(`UPDATE posts SET deleted = 1, content = '', images = '[]', video = NULL, pinned_at = NULL WHERE id = $id`, { id });
+  run('DELETE FROM site_pins WHERE post_id = $id', { id });
   run('DELETE FROM posts WHERE repost_of = $id', { id });
   run('DELETE FROM notifications WHERE post_id = $id', { id });
   if (p.parent_id && p.status === 'ok') {
@@ -164,7 +165,55 @@ export async function postRoutes(app: FastifyInstance) {
       const boosted = boostedId && hydrate(all(`${postSelect()} WHERE p.id = $id`, { me: user.id, id: boostedId }), user.id)[0];
       if (boosted) items.splice(Math.min(4, items.length), 0, { ...boosted, boosted: true });
     }
+    // 全站置顶：第一页最上面，每人只出现到看过为止（「有新帖子」的轮询不带 promo，不放）
+    if (!q.cursor && q.promo === '1') {
+      const pinned = sitePinsFor(user.id);
+      if (pinned.length) {
+        const ids = new Set(pinned.map((p) => p.id));
+        items = [...pinned, ...items.filter((it) => !ids.has(it.id) && !(it.repostOf && ids.has(it.repostOf.id)))];
+      }
+    }
     return { items, nextCursor, ...(newest ? { newest } : {}) };
+  });
+
+  /** 这个人还没看过的全站置顶帖（新置顶的在前） */
+  function sitePinsFor(meId: number): PostDTO[] {
+    const rows = all(
+      `${postSelect()}
+       JOIN site_pins sp ON sp.post_id = p.id
+       WHERE p.deleted = 0 AND p.status = 'ok' AND ${publicPost('p')}
+         AND NOT EXISTS (SELECT 1 FROM site_pin_views v WHERE v.post_id = p.id AND v.user_id = $me)
+       ORDER BY sp.created_at DESC`,
+      { me: meId },
+    );
+    return hydrate(rows, meId).map((post) => ({ ...post, sitePinned: true }));
+  }
+
+  /* ---------- 全站置顶（管理员）：所有人首页最上面看到一次 ---------- */
+  const MAX_SITE_PINS = 3;
+  app.post('/posts/:id/site-pin', async (req) => {
+    const user = me(req);
+    if (user.role !== 'admin') throw new HttpError(403, '只有管理员可以全站置顶');
+    const id = Number((req.params as { id: string }).id);
+    const p = get<{ id: number }>(
+      `SELECT p.id FROM posts p WHERE p.id = $id AND p.parent_id IS NULL AND p.repost_of IS NULL AND ${publicPost('p')}`,
+      { id },
+    );
+    if (!p) throw new HttpError(400, '只能全站置顶公开的主帖（不在私密吧里，不是回复或转发）');
+    tx(() => {
+      if (get('SELECT 1 FROM site_pins WHERE post_id = $id', { id })) return;
+      const n = get<{ n: number }>('SELECT COUNT(*) AS n FROM site_pins')!.n;
+      if (n >= MAX_SITE_PINS) throw new HttpError(400, `最多同时全站置顶 ${MAX_SITE_PINS} 条，先取消一条吧`);
+      run('INSERT INTO site_pins (post_id, pinned_by, created_at) VALUES ($id, $u, $t)', { id, u: user.id, t: now() });
+    });
+    return { ok: true };
+  });
+  app.delete('/posts/:id/site-pin', async (req) => {
+    const user = me(req);
+    if (user.role !== 'admin') throw new HttpError(403, '只有管理员可以全站置顶');
+    const id = Number((req.params as { id: string }).id);
+    run('DELETE FROM site_pins WHERE post_id = $id', { id });
+    return { ok: true };
   });
 
   /* ---------- 发帖 / 回复 ---------- */
@@ -510,6 +559,11 @@ export async function postRoutes(app: FastifyInstance) {
         );
         if (!p) continue;
         const r = run('INSERT OR IGNORE INTO post_views (post_id, user_id, created_at) VALUES ($p, $u, $t)', { p: id, u: user.id, t });
+        // 全站置顶看过一次就够了（以前看过的人，置顶后也要再看到一次，所以单独记）
+        run(
+          'INSERT OR IGNORE INTO site_pin_views (post_id, user_id, created_at) SELECT post_id, $u, $t FROM site_pins WHERE post_id = $p',
+          { p: id, u: user.id, t },
+        );
         if (r.changes) {
           run('UPDATE posts SET view_count = view_count + 1 WHERE id = $id', { id });
           confirmBoostView(user.id, id, t);

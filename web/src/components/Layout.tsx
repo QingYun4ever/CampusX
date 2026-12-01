@@ -54,7 +54,7 @@ function useDmUnread() {
   });
 }
 
-function useUnread() {
+export function useUnread() {
   return useQuery({
     queryKey: ['unread'],
     queryFn: () => api<{ count: number }>(`/notifications/unread-count?${NOTIFICATION_QUERY}`),
@@ -63,7 +63,7 @@ function useUnread() {
   });
 }
 
-function Badge({ n }: { n?: number }) {
+export function Badge({ n }: { n?: number }) {
   if (!n) return null;
   return (
     <span className="badge" key={n}>
@@ -417,7 +417,6 @@ function Side() {
 
 function TabBar() {
   const me = useMe();
-  const unread = useUnread().data;
   const dmUnread = useDmUnread().data;
   const openAccount = useAccountSheet();
   const loc = useLocation();
@@ -425,7 +424,6 @@ function TabBar() {
     ['/', '首页', Home],
     ['/boards', '吧', LayoutGrid],
     ['/search', '搜索', Search],
-    ['/notifications', '通知', Bell, unread],
     ['/messages', '私信', Mail, dmUnread],
   ];
   const mine = loc.pathname.startsWith(`/u/${me.username}`) || loc.pathname === '/settings';

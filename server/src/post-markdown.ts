@@ -59,7 +59,15 @@ const remarkStandaloneMath: Plugin<[], Root> = function () {
   (this.data().fromMarkdownExtensions ??= []).push(mdast);
 };
 
-const markdownProcessor = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkStandaloneMath);
+/**
+ * 「一行字 + 下一行 ---」在标准 Markdown 里会把那行字变成标题（setext 标题），
+ * 但同学写 --- 基本都是想要分隔线，所以关掉这种写法：--- 一律是分隔线，标题用 # 。
+ */
+const remarkNoSetextHeadings: Plugin<[], Root> = function () {
+  (this.data().micromarkExtensions ??= []).push({ disable: { null: ['setextUnderline'] } });
+};
+
+const markdownProcessor = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkStandaloneMath).use(remarkNoSetextHeadings);
 const markdown = markdownProcessor().freeze();
 const LITERALS = {
   link: true, linkReference: true, image: true, imageReference: true, definition: true,

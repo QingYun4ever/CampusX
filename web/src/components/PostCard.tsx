@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart2, Bookmark, ChevronDown, Flag, Heart, Link2, MessageCircle, MoreHorizontal, Pin, PinOff, Quote, Repeat2, SmilePlus, Trash2, TrendingUp, UserX } from 'lucide-react';
+import { BarChart2, Bookmark, ChevronDown, Flag, Heart, Link2, Megaphone, MessageCircle, MoreHorizontal, Pin, PinOff, Quote, Repeat2, SmilePlus, Trash2, TrendingUp, UserX } from 'lucide-react';
 import { api, thumb, QUICK_REACTIONS, REACTIONS, WEB_ORIGIN, type Post, type Reaction, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { fullTime, timeAgo } from '../lib/format';
@@ -634,6 +634,8 @@ function PostMenu({ post, onDeleted }: { post: Post; onDeleted?: () => void }) {
   const canBoost = !post.parentId && !post.repostOf && post.canQuote && post.author.role !== 'bot' && !post.author.blocked && !post.deleted;
   const toggleBlock = useBlockToggle();
   const canPin = mod && !!post.board && !post.parentId;
+  // 全站置顶：管理员，公开的主帖
+  const canSitePin = admin && !post.parentId && !post.repostOf && post.canQuote && !post.deleted;
   const canDelete = mine || mod;
   const del = async () => {
     setOpen(false);
@@ -657,6 +659,17 @@ function PostMenu({ post, onDeleted }: { post: Post; onDeleted?: () => void }) {
       toast((e as Error).message, 'error');
     }
   };
+  const sitePin = async () => {
+    setOpen(false);
+    if (!post.sitePin && !confirm('全站置顶这条帖子？每个人首页最上面都会出现一次，看过之后回到正常位置。')) return;
+    try {
+      await api(`/posts/${post.id}/site-pin`, { method: post.sitePin ? 'DELETE' : 'POST' });
+      toast(post.sitePin ? '已取消全站置顶' : '已全站置顶，每个人刷新首页都会看到一次');
+      qc.invalidateQueries();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
   return (
     <div ref={ref} onClick={(e) => e.stopPropagation()} className="post-menu">
       <button className="icon-btn more" onClick={() => setOpen((o) => !o)} aria-label="更多" aria-expanded={open}>
@@ -668,6 +681,11 @@ function PostMenu({ post, onDeleted }: { post: Post; onDeleted?: () => void }) {
             <button onClick={pin} role="menuitem">
               {post.pinned ? <PinOff size={18} /> : <Pin size={18} />}
               {post.pinned ? '取消置顶' : `在${post.board!.name}吧置顶`}
+            </button>
+          )}
+          {canSitePin && (
+            <button onClick={sitePin} role="menuitem">
+              <Megaphone size={18} /> {post.sitePin ? '取消全站置顶' : '全站置顶（每人看到一次）'}
             </button>
           )}
           {canBoost && (
@@ -848,6 +866,11 @@ export function PostCard({
       {pinnedContext && (
         <div className="post-context pinned">
           <Pin size={14} /> 置顶
+        </div>
+      )}
+      {item.sitePinned && (
+        <div className="post-context pinned" title="管理员全站置顶，每个人看到一次后就回到正常位置">
+          <Megaphone size={14} /> 全站置顶
         </div>
       )}
       {item.boosted && (
