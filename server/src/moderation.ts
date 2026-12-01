@@ -35,7 +35,6 @@ export interface ModConfig {
   apiKey: string;
   reviewImages: boolean;
   /** 群聊：群名、简介、头像和群消息也送审（消息先发出去，后台审，不通过就撤回） */
-  reviewGroups: boolean;
   /** 审核接口出错（重试后仍失败）时：pass 直接放行；hold 留着等管理员处理 */
   failPolicy: 'pass' | 'hold';
   /** null 表示使用内置主规则；自定义时替换内置的判定标准 */
@@ -51,7 +50,6 @@ const DEFAULTS: ModConfig = {
   baseUrl: '',
   apiKey: '',
   reviewImages: true,
-  reviewGroups: true,
   failPolicy: 'hold',
   mainRules: null,
   rules: '',
@@ -67,7 +65,6 @@ export const configSchema = z.object({
     .max(300)
     .refine((v) => !v || /^https?:\/\//.test(v), '接口地址要以 http:// 或 https:// 开头'),
   reviewImages: z.boolean(),
-  reviewGroups: z.boolean().optional(),
   failPolicy: z.enum(['pass', 'hold']),
   mainRules: z.string().trim().min(1, '请填写主审核规则，或恢复默认规则').max(6000, '主审核规则最多 6000 字').nullable().optional(),
   rules: z.string().max(2000, '补充规则最多 2000 字'),
@@ -602,33 +599,4 @@ export function resumePending() {
   for (const r of all<{ id: number }>("SELECT id FROM posts WHERE status = 'pending' AND deleted = 0 ORDER BY id")) {
     enqueue(r.id);
   }
-}
-
-/* ---------------- 群聊 ---------------- */
-
-/**
- * 审一条群聊内容（群资料或者群消息）。图片是已经读到内存里的原图，统一缩到 1024 再送。
- * 不在这里处理超时和出错，调用方按自己的策略来。
- */
-export async function reviewChat(text: string, images: { buffer: Buffer; ext: string }[], emojiFiles: readonly string[], context: string, c = getConfig()) {
-  const imgs: Img[] = [];
-  if (c.reviewImages) {
-    for (const image of images) {
-      const checked = await validateReviewImage(async () => image, 1024);
-      imgs.push({ mime: 'image/jpeg', data: checked.shrunk!.toString('base64') });
-    }
-  }
-  const emojis = await emojiImages(emojiFiles, c);
-  return reviewWithImages(text, [...imgs, ...emojis], withEmojiNote(context, imgs.length, emojis.length), c);
-}
-
-/** 群聊内容没过审：记一次警告，给本人发通知（where 说明是哪里的内容） */
-export function warnChatAuthor(userId: number, reason: string, excerpt: string, where: string) {
-  run('UPDATE users SET mod_warnings = mod_warnings + 1 WHERE id = $u', { u: userId });
-  const warnings = get<{ n: number }>('SELECT mod_warnings AS n FROM users WHERE id = $u', { u: userId })?.n ?? 0;
-  run(
-    `INSERT INTO notifications (user_id, actor_id, type, post_id, extra, created_at)
-     VALUES ($u, $u, 'moderation', NULL, $extra, $t)`,
-    { u: userId, extra: JSON.stringify({ reason, excerpt: excerpt.slice(0, 80), warnings, where }), t: now() },
-  );
 }

@@ -9,6 +9,15 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '0.29.1',
+    date: '2026-12-01',
+    title: '私信和群聊不审核',
+    changes: [
+      ['improve', '私信和群聊不做内容审核：群消息、图片、群名、简介、群头像都不会再发给审核模型，后台也不再记录群聊内容。上个版本的群聊审核记录已经全部删除。'],
+      ['improve', '遇到骚扰仍然可以长按别人的消息举报，只有你主动举报的那条内容会交给管理员。'],
+    ],
+  },
+  {
     version: '0.29.0',
     date: '2026-12-01',
     title: '群头像、群聊审核、晶牌新牌桌',

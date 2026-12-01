@@ -54,7 +54,6 @@ interface ModConfig {
   model: string;
   baseUrl: string;
   reviewImages: boolean;
-  reviewGroups?: boolean;
   failPolicy: 'pass' | 'hold';
   mainRules?: string | null;
   defaultMainRules?: string;
@@ -181,7 +180,6 @@ function ModSettings() {
     model: f.model,
     baseUrl: f.baseUrl,
     reviewImages: f.reviewImages,
-    reviewGroups: f.reviewGroups !== false,
     failPolicy: f.failPolicy,
     mainRules: f.mainRules,
     rules: f.rules,
@@ -289,13 +287,6 @@ function ModSettings() {
             <div className="muted small">把帖子里的图片一起发给模型。关掉后只审核文字。</div>
           </div>
           <Switch on={f.reviewImages} onChange={(v) => set({ reviewImages: v })} label="审核图片" />
-        </div>
-        <div className="setting-row">
-          <div>
-            <div className="name">审核群聊</div>
-            <div className="muted small">群名、简介、群头像改之前先审；群消息先发出去，后台再审，没通过就自动撤回并给发的人记一次警告。私信不审。</div>
-          </div>
-          <Switch on={f.reviewGroups !== false} onChange={(v) => set({ reviewGroups: v })} label="审核群聊" />
         </div>
         <hr />
         <div className="name">审核接口出错时</div>
@@ -519,77 +510,8 @@ function LogList({ filter, limit }: { filter: string; limit?: number }) {
   );
 }
 
-interface GroupModLog {
-  id: number;
-  groupId: number;
-  groupName: string;
-  target: 'message' | 'profile';
-  verdict: 'block' | 'error';
-  category: string;
-  reason: string;
-  content: string;
-  images: number;
-  sender: UserLite | null;
-  createdAt: number;
-}
-
-/** 群聊的审核记录：只记拦截和出错（通过的太多，不记） */
-function GroupModLogs() {
-  const [filter, setFilter] = useState<'block' | 'error'>('block');
-  const q = useInfiniteList<GroupModLog>(['admin-group-mod', filter], `/admin/groups/moderation?filter=${filter}`);
-  return (
-    <>
-      <div className="chip-row">
-        {(
-          [
-            ['block', '已拦截'],
-            ['error', '出错'],
-          ] as const
-        ).map(([id, name]) => (
-          <button key={id} className={`chip ${filter === id ? 'on' : ''}`} onClick={() => setFilter(id)}>
-            {name}
-          </button>
-        ))}
-      </div>
-      <div className="admin-list">
-        <InfiniteList
-          q={q}
-          getKey={(l) => l.id}
-          render={(l) => (
-            <div className="log-item">
-              {l.sender ? <Avatar src={l.sender.avatar} name={l.sender.displayName} size={36} decoration={l.sender.avatarDecoration} /> : <span style={{ width: 36 }} />}
-              <div className="log-body">
-                <div className="log-head">
-                  <span className="name">{l.sender?.displayName ?? '已注销'}</span>
-                  {l.sender && <span className="muted">@{l.sender.username}</span>}
-                  <span className="muted">·</span>
-                  <time className="muted" title={fullTime(l.createdAt)}>
-                    {timeAgo(l.createdAt)}
-                  </time>
-                  <span className={`pill ${l.verdict === 'block' ? 'bad' : 'warn'}`}>{l.verdict === 'block' ? '拦截' : '出错'}</span>
-                  {l.category && l.category !== 'none' && <span className="pill">{CATEGORY[l.category] ?? l.category}</span>}
-                </div>
-                {l.content && <div className="log-content">{l.content}</div>}
-                {l.images > 0 && <div className="muted small">带 {l.images} 张图片{l.verdict === 'block' && l.target === 'message' ? '（已随消息删除）' : ''}</div>}
-                {l.reason && <div className="log-reason">{l.reason}</div>}
-                <div className="log-meta muted small">
-                  <span>
-                    {l.target === 'profile' ? '群资料' : '群消息'} · 群聊「{l.groupName}」{l.groupId ? `（群号 ${l.groupId}）` : '（建群时）'}
-                  </span>
-                  <span>{l.verdict === 'block' ? (l.target === 'message' ? '已自动撤回' : '没让改') : '审核没成功，已放行'}</span>
-                </div>
-              </div>
-            </div>
-          )}
-          empty={<Empty title="没有记录" />}
-        />
-      </div>
-    </>
-  );
-}
-
 function Moderation() {
-  const [tab, setTab] = useState<'logs' | 'groups' | 'settings'>('logs');
+  const [tab, setTab] = useState<'logs' | 'settings'>('logs');
   const [filter, setFilter] = useState('all');
   const stats = useQuery({ queryKey: ['admin-stats'], queryFn: () => api<Stats>('/admin/stats') });
   const filters: [string, string][] = [
@@ -609,9 +531,6 @@ function Moderation() {
             <button className={tab === 'logs' ? 'on' : ''} onClick={() => setTab('logs')}>
               记录
             </button>
-            <button className={tab === 'groups' ? 'on' : ''} onClick={() => setTab('groups')}>
-              群聊
-            </button>
             <button className={tab === 'settings' ? 'on' : ''} onClick={() => setTab('settings')}>
               设置
             </button>
@@ -620,8 +539,6 @@ function Moderation() {
       />
       {tab === 'settings' ? (
         <ModSettings />
-      ) : tab === 'groups' ? (
-        <GroupModLogs />
       ) : (
         <>
           <div className="chip-row">

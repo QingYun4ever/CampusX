@@ -327,22 +327,6 @@ CREATE TABLE IF NOT EXISTS chat_group_message_images (
   filename   TEXT NOT NULL UNIQUE,
   PRIMARY KEY (message_id, position)
 );
--- 群聊的 AI 审核记录（给管理员看；消息删了记录还在）
-CREATE TABLE IF NOT EXISTS chat_group_mod_logs (
-  id         INTEGER PRIMARY KEY,
-  group_id   INTEGER NOT NULL,
-  group_name TEXT NOT NULL,
-  sender_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  target     TEXT NOT NULL,              -- message / profile
-  verdict    TEXT NOT NULL,              -- pass / block / error
-  category   TEXT NOT NULL DEFAULT '',
-  reason     TEXT NOT NULL DEFAULT '',
-  content    TEXT NOT NULL DEFAULT '',
-  images     INTEGER NOT NULL DEFAULT 0,
-  latency_ms INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_chat_group_mod_logs ON chat_group_mod_logs(verdict, id);
 -- 自己退群的人：别人不能再把他拉回来（他自己可以用群号重新加入）
 CREATE TABLE IF NOT EXISTS chat_group_left (
   group_id   INTEGER NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
@@ -896,6 +880,8 @@ CREATE INDEX IF NOT EXISTS idx_videos_owner ON videos(owner_id, created_at);
 `);
 addColumn('posts', 'video', 'TEXT');
 addColumn('chat_groups', 'avatar', 'TEXT');
-// 群消息的审核状态：0 不用审 / 审过了，1 等待审核，2 没通过被撤回
+// 群消息曾经短暂接入过 AI 审核（0.29.0）：2 表示当时没通过被系统撤回。现在私信和群聊都不审核，
+// 审核记录整张表删掉，排队中的标记清掉
 addColumn('chat_group_messages', 'review', 'INTEGER NOT NULL DEFAULT 0');
+db.exec('DROP TABLE IF EXISTS chat_group_mod_logs; UPDATE chat_group_messages SET review = 0 WHERE review = 1;');
 db.exec('CREATE INDEX IF NOT EXISTS idx_posts_video ON posts(video) WHERE video IS NOT NULL;');
