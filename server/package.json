@@ -27,6 +27,7 @@
     "sharp": "^0.34.5",
     "svg-captcha": "^1.4.0",
     "unified": "^11.0.5",
+    "uno-engine": "2.0.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -322,6 +322,22 @@ CREATE TABLE IF NOT EXISTS chat_group_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_chat_group_messages ON chat_group_messages(group_id, id);
 
+-- 小游戏房间。对局本身在内存里；这张表记押注房间的状态，服务重启时把没打完的押注退回去
+-- status：waiting 等人 | playing 进行中 | finished 打完 | cancelled 取消（押注已退）
+CREATE TABLE IF NOT EXISTS game_rooms (
+  id          INTEGER PRIMARY KEY,
+  game        TEXT NOT NULL,
+  host_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  stake       INTEGER NOT NULL DEFAULT 0,
+  status      TEXT NOT NULL,
+  players     TEXT NOT NULL DEFAULT '[]',
+  winner_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  pot         INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_game_rooms_status ON game_rooms(status);
+
 -- 全站置顶（管理员）：每个人首页最上面出现一次，看过（露出一半）就不再置顶
 CREATE TABLE IF NOT EXISTS site_pins (
   post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
@@ -702,7 +718,7 @@ db.exec(`
 CREATE TABLE IF NOT EXISTS crystal_log (
   id         INTEGER PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  kind       TEXT NOT NULL,            -- checkin | liked | task | buy | tip_in | tip_out | revoke | boost | boost_refund | event | invite | admin
+  kind       TEXT NOT NULL,            -- checkin | liked | task | buy | tip_in | tip_out | revoke | boost | boost_refund | event | invite | admin | game_stake | game_refund | game_win | game_reward
   ref        TEXT NOT NULL,
   delta      INTEGER NOT NULL,
   post_id    INTEGER,

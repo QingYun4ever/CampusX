@@ -39,6 +39,10 @@ function entryText(e: CrystalEntry, tasks: Wallet['tasks']) {
     case 'event': return `活动奖励${e.note ? `：${e.note}` : ''}`;
     case 'invite': return `邀请同学${e.note ? `：${e.note}` : ''}`;
     case 'admin': return '管理员调整';
+    case 'game_stake': return `晶牌押注（房间 #${e.ref.split(':')[0]}）`;
+    case 'game_refund': return `晶牌押注退回（房间 #${e.ref.split(':')[0]}）`;
+    case 'game_win': return `晶牌赢得奖池（房间 #${e.ref}）`;
+    case 'game_reward': return '晶牌每日胜利奖励';
     default: return e.kind;
   }
 }

@@ -31,8 +31,7 @@ import {
   Shield,
   Store,
   Bookmark,
-  User as UserIcon,
-} from 'lucide-react';
+  User as UserIcon, Gamepad2 } from 'lucide-react';
 import { api, NOTIFICATION_QUERY, type Board, type SiteStats, type User } from '../lib/api';
 import { CURRENT, hasUnseen } from '../lib/changelog';
 import { useAuth, useMe } from '../lib/auth';
@@ -103,6 +102,9 @@ function AccountMenuItems({ onDone }: { onDone: () => void }) {
       </Link>
       <Link to="/market" onClick={onDone} className="mobile-only">
         <Store size={18} /> 商场
+      </Link>
+      <Link to="/games" onClick={onDone} className="mobile-only">
+        <Gamepad2 size={18} /> 小游戏
       </Link>
       <Link to="/crystals" onClick={onDone}>
         <CrystalIcon size={18} /> 紫水晶
@@ -189,6 +191,7 @@ function Nav({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void
     ['/messages', '私信', Mail, dmUnread],
     ['/bookmarks', '书签', Bookmark],
     ['/market', '商场', Store],
+    ['/games', '小游戏', Gamepad2],
   ];
 
   return (
@@ -602,7 +605,7 @@ export function Layout() {
           <Side />
         </div>
       </div>
-      {!isDm && (
+      {!isDm && !loc.pathname.startsWith('/games') && (
       <button
         className="fab mobile-only"
         onClick={() => compose({ boardSlug: /^\/b\/([^/]+)/.exec(loc.pathname)?.[1] })}

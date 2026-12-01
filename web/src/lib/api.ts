@@ -557,7 +557,7 @@ export interface Wallet {
 
 export interface CrystalEntry {
   id: number;
-  kind: 'checkin' | 'liked' | 'task' | 'buy' | 'tip_in' | 'tip_out' | 'revoke' | 'boost' | 'boost_refund' | 'event' | 'invite' | 'admin';
+  kind: 'checkin' | 'liked' | 'task' | 'buy' | 'tip_in' | 'tip_out' | 'revoke' | 'boost' | 'boost_refund' | 'event' | 'invite' | 'admin' | 'game_stake' | 'game_refund' | 'game_win' | 'game_reward';
   ref: string;
   /** 活动名 */
   note?: string | null;
@@ -788,3 +788,55 @@ export interface GroupMessagesPage {
   hasMore: boolean;
 }
 export type GroupMember = User & { owner: boolean; joinedAt: number; lastSeenAt: number | null };
+
+/* ---------- 小游戏：晶牌 ---------- */
+export type Gem = 'rose' | 'violet' | 'teal' | 'amber';
+export type CardFace = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'draw2' | 'reverse' | 'skip' | 'wild' | 'wild4';
+export interface GameCard {
+  gem: Gem | null;
+  face: CardFace;
+}
+export interface GameSeat {
+  name: string;
+  username: string | null;
+  avatar: string | null;
+  decoration: AvatarDecoration;
+  bot: boolean;
+  auto: boolean;
+  left: boolean;
+  host: boolean;
+  cards: number;
+  yelled: boolean;
+}
+export interface GameRoomView {
+  id: number;
+  version: number;
+  status: 'waiting' | 'playing' | 'finished' | 'cancelled';
+  stake: number;
+  solo: boolean;
+  isHost: boolean;
+  mySeat: number;
+  seats: GameSeat[];
+  turn: number;
+  clockwise: boolean;
+  top: GameCard | null;
+  pile: number;
+  deadline: number;
+  hasDrawn: boolean;
+  hand: GameCard[];
+  playable: boolean[];
+  catchable: number[];
+  canYell: boolean;
+  last: { seat: number; card: GameCard } | null;
+  log: string[];
+  result: { winnerSeat: number; payeeSeat: number | null; pot: number; reward: number } | null;
+  next: number | null;
+  serverNow: number;
+}
+export interface GameLobby {
+  rules: { stakes: number[]; stakeDailyCap: number; winReward: number; winRewardDaily: number; maxSeats: number; turnMs: number };
+  myRoom: number | null;
+  rooms: { id: number; stake: number; host: string; seats: { name: string; avatar: string | null; decoration: AvatarDecoration; bot: boolean }[] }[];
+  today: { rewardLeft: number; stakeLeft: number };
+  stats: { played: number; won: number };
+}

@@ -38,6 +38,8 @@ const InvitePage = lazy(() => import('./pages/Invite').then(({ InvitePage }) => 
 const EventPage = lazy(() => import('./pages/Events').then(({ EventPage }) => ({ default: EventPage })));
 const EventsPage = lazy(() => import('./pages/Events').then(({ EventsPage }) => ({ default: EventsPage })));
 const Changelog = lazy(() => import('./pages/Changelog').then(({ Changelog }) => ({ default: Changelog })));
+const Games = lazy(() => import('./pages/Games').then(({ Games }) => ({ default: Games })));
+const GameRoom = lazy(() => import('./pages/Games').then(({ GameRoom }) => ({ default: GameRoom })));
 const Messages = lazy(() => import('./pages/Messages').then(({ Messages }) => ({ default: Messages })));
 const TagPage = lazy(() => import('./pages/Tag').then(({ TagPage }) => ({ default: TagPage })));
 
@@ -166,6 +168,8 @@ export function App() {
           <Route path="/messages" element={<Messages />} />
           <Route path="/messages/:username" element={<Messages />} />
           <Route path="/groups/:groupId" element={<Messages />} />
+          <Route path="/games" element={<Games />} />
+          <Route path="/games/:roomId" element={<GameRoom />} />
           <Route path="*" element={<Empty title="页面不存在">链接可能有误，或者页面已被删除。</Empty>} />
         </Route>
       </Routes>
