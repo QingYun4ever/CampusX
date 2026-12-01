@@ -23,7 +23,7 @@ import { installMetrics } from './metrics.ts';
 import { loadRoutes } from './routes/load.ts';
 import { startObjectStore } from './object-store.ts';
 import { dmRoutes } from './routes/dm.ts';
-import { groupRoutes } from './routes/groups.ts';
+import { groupRoutes, resumeGroupReviews } from './routes/groups.ts';
 import { gameRoutes } from './routes/games.ts';
 import { miscRoutes } from './routes/misc.ts';
 import { postRoutes } from './routes/posts.ts';
@@ -179,6 +179,7 @@ if (!get('SELECT 1 FROM users LIMIT 1')) {
 
 await app.listen({ port: config.port, host: config.host });
 resumePending();
+resumeGroupReviews();
 resumeAssistant();
 // 随代码带的官方表情包：第一次启动时导入（后台慢慢导，不耽误启动）
 void seedEmojiPacks().catch((err) => app.log.error({ err }, '导入官方表情包失败'));

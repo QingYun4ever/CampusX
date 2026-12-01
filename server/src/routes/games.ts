@@ -50,6 +50,16 @@ interface Result {
   pot: number;
   reward: number;
 }
+/** 前端拿来放动画的事件：谁出了什么、谁被罚摸、谁被跳过…… */
+export type GameEventKind = 'start' | 'play' | 'draw' | 'penalty' | 'skip' | 'reverse' | 'pass' | 'yell' | 'catch' | 'timeout' | 'auto' | 'win' | 'leave';
+interface GameEvent {
+  seq: number;
+  kind: GameEventKind;
+  seat: number;
+  card?: CardView;
+  n?: number;
+  target?: number;
+}
 interface Room {
   id: number;
   hostId: number;
@@ -63,6 +73,10 @@ interface Room {
   botAt: number;
   catchAt: number;
   log: string[];
+  events: GameEvent[];
+  seq: number;
+  /** 最近出的几张牌（弃牌堆上面那几张，画成一摞） */
+  recent: { seat: number; card: CardView; seq: number }[];
   last: { seat: number; card: CardView } | null;
   result: Result | null;
   /** 房主开的下一局 */
@@ -86,6 +100,10 @@ function bump(room: Room) {
 function say(room: Room, text: string) {
   room.log.push(text);
   if (room.log.length > 8) room.log.shift();
+}
+function emit(room: Room, e: Omit<GameEvent, 'seq'>) {
+  room.events.push({ ...e, seq: ++room.seq });
+  if (room.events.length > 30) room.events.shift();
 }
 
 function seatFor(userId: number): Seat {
@@ -176,7 +194,9 @@ function startMatch(room: Room) {
   room.match = new CrystalCards(room.seats.length);
   room.status = 'playing';
   room.log = [];
+  room.recent = [{ seat: -1, card: room.match.top, seq: room.seq }];
   say(room, `开局！${room.seats[room.match.turn].name} 先出`);
+  emit(room, { kind: 'start', seat: room.match.turn, n: 7 });
   saveRoom(room);
   armTurn(room);
   bump(room);
@@ -218,6 +238,7 @@ function finish(room: Room) {
   });
   room.result = { winnerSeat: w, payeeSeat: pot > 0 ? payee : null, pot, reward };
   say(room, `${winner.name} 出完了手牌，赢了！`);
+  emit(room, { kind: 'win', seat: w });
   for (const s of room.seats) if (s.userId && userRoom.get(s.userId) === room.id) userRoom.delete(s.userId);
 }
 
@@ -232,18 +253,28 @@ function act(room: Room, seatIndex: number, a: Action) {
     const card = m.play(seatIndex, a.index, a.gem);
     room.last = { seat: seatIndex, card };
     say(room, `${seat.name} 出了 ${cardName(card)}${card.face === 'wild' || card.face === 'wild4' ? `，换成${gemLabel(card.gem!)}` : ''}`);
+    emit(room, { kind: 'play', seat: seatIndex, card });
+    room.recent.push({ seat: seatIndex, card, seq: room.seq });
+    if (room.recent.length > 6) room.recent.shift();
+    // 受影响的是出牌人的下家（座位按出牌后的方向，顺时针 +1、逆时针 -1）
+    const n = room.seats.length;
+    const victimIndex = (seatIndex + (m.clockwise ? 1 : n - 1)) % n;
     if ((card.face === 'draw2' || card.face === 'wild4') && m.winner === null) {
-      // 被罚的是出牌人的下家（座位按原顺序，顺时针 +1、逆时针 -1）
-      const n = room.seats.length;
-      const victim = room.seats[(seatIndex + (m.clockwise ? 1 : n - 1)) % n];
-      say(room, `${victim.name} 摸 ${card.face === 'draw2' ? 2 : 4} 张，跳过一轮`);
+      const k = card.face === 'draw2' ? 2 : 4;
+      say(room, `${room.seats[victimIndex].name} 摸 ${k} 张，跳过一轮`);
+      emit(room, { kind: 'penalty', seat: victimIndex, n: k });
+    } else if (m.winner === null && (card.face === 'skip' || (card.face === 'reverse' && n === 2))) {
+      emit(room, { kind: 'skip', seat: victimIndex });
     }
+    if (card.face === 'reverse' && m.winner === null) emit(room, { kind: 'reverse', seat: seatIndex });
   } else if (a.type === 'draw') {
     const got = m.draw(seatIndex);
     say(room, got ? `${seat.name} 摸了一张` : `${seat.name} 没牌可摸，跳过`);
+    emit(room, { kind: 'draw', seat: seatIndex, n: got ? 1 : 0 });
   } else {
     m.pass(seatIndex);
     say(room, `${seat.name} 跳过`);
+    emit(room, { kind: 'pass', seat: seatIndex });
   }
   if (m.winner !== null) finish(room);
   else if (m.turn !== before) armTurn(room);
@@ -264,6 +295,7 @@ function botStep(room: Room) {
   if (choice.type === 'play' && m.handSize(s) === 2 && (room.seats[s].auto && !room.seats[s].bot ? true : randomInt(100) < 85)) {
     m.yell(s);
     say(room, `${room.seats[s].name}：报单！`);
+    emit(room, { kind: 'yell', seat: s });
   }
   act(room, s, choice);
 }
@@ -286,9 +318,11 @@ function tick() {
         if (!m.hasDrawn) act(room, s, { type: 'draw' });
         if (room.status === 'playing' && m.turn === s && m.hasDrawn) act(room, s, { type: 'pass' });
         say(room, `${seat.name} 超时了`);
+        emit(room, { kind: 'timeout', seat: s });
         if (seat.timeouts >= 2) {
           seat.auto = true;
           say(room, `${seat.name} 连续超时，先由机器人托管（出一张牌就能拿回来）`);
+          emit(room, { kind: 'auto', seat: s });
         }
         bump(room);
       }
@@ -304,6 +338,7 @@ function tick() {
           const catcher = room.seats.find((x, i) => (x.bot || x.auto) && i !== target);
           if (catcher && m.catch(target)) {
             say(room, `${catcher.name} 抓到 ${room.seats[target].name} 没报单，罚摸 2 张`);
+            emit(room, { kind: 'catch', seat: room.seats.indexOf(catcher), target, n: 2 });
             bump(room);
           }
         }
@@ -354,6 +389,10 @@ function roomView(room: Room, userId: number) {
     canYell: !!m && room.status === 'playing' && mine >= 0 && m.handSize(mine) <= 2 && !m.hasYelled(mine),
     last: room.last,
     log: room.log,
+    events: room.events,
+    recent: room.recent,
+    discard: m?.discardCount ?? 0,
+    turnMs: GAME_RULES.turnMs,
     result: room.result,
     next: room.next,
     serverNow: now(),
@@ -416,7 +455,7 @@ export async function gameRoutes(app: FastifyInstance) {
       ).lastId);
       const r: Room = {
         id, hostId: user.id, stake: body.stake, solo: body.solo, status: 'waiting', seats: [seat], match: null,
-        version: 1, deadline: 0, botAt: 0, catchAt: 0, log: [], last: null, result: null, next: null, touchedAt: now(), joins: new Map(),
+        version: 1, deadline: 0, botAt: 0, catchAt: 0, log: [], events: [], seq: 0, recent: [], last: null, result: null, next: null, touchedAt: now(), joins: new Map(),
       };
       payStake(r, seat);
       return r;
@@ -478,6 +517,7 @@ export async function gameRoutes(app: FastifyInstance) {
       seat.auto = true;
       if (room.match!.turn === i) room.botAt = now() + 800;
       say(room, `${seat.name} 离开了，机器人代打`);
+      emit(room, { kind: 'leave', seat: i });
       if (!room.seats.some((s) => s.userId && !s.left)) {
         // 人都走光了：直接结束，不发奖池
         room.status = 'finished';
@@ -535,7 +575,7 @@ export async function gameRoutes(app: FastifyInstance) {
       ).lastId);
       const r: Room = {
         id, hostId: user.id, stake: old.stake, solo: old.solo, status: 'waiting', seats: [seat], match: null,
-        version: 1, deadline: 0, botAt: 0, catchAt: 0, log: [], last: null, result: null, next: null, touchedAt: now(), joins: new Map(),
+        version: 1, deadline: 0, botAt: 0, catchAt: 0, log: [], events: [], seq: 0, recent: [], last: null, result: null, next: null, touchedAt: now(), joins: new Map(),
       };
       payStake(r, seat);
       return r;
@@ -573,11 +613,14 @@ export async function gameRoutes(app: FastifyInstance) {
       if (body.type === 'yell') {
         m.yell(i);
         say(room, `${seat.name}：报单！`);
+        emit(room, { kind: 'yell', seat: i });
         bump(room);
       } else if (body.type === 'catch') {
         if (body.seat === i || body.seat >= room.seats.length) throw new Error('不能抓自己');
-        if (m.catch(body.seat)) say(room, `${seat.name} 抓到 ${room.seats[body.seat].name} 没报单，罚摸 2 张`);
-        else throw new Error('晚了一步，对方已经报单或者不是一张了');
+        if (m.catch(body.seat)) {
+          say(room, `${seat.name} 抓到 ${room.seats[body.seat].name} 没报单，罚摸 2 张`);
+          emit(room, { kind: 'catch', seat: i, target: body.seat, n: 2 });
+        } else throw new Error('晚了一步，对方已经报单或者不是一张了');
         bump(room);
       } else {
         if (m.turn !== i) throw new Error('还没轮到你');
@@ -587,6 +630,7 @@ export async function gameRoutes(app: FastifyInstance) {
         if (body.type === 'play' && body.yell && m.handSize(i) === 2) {
           m.yell(i);
           say(room, `${seat.name}：报单！`);
+          emit(room, { kind: 'yell', seat: i });
         }
         act(room, i, body);
       }

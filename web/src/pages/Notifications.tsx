@@ -60,7 +60,7 @@ function ReportItem({ n }: { n: Notification }) {
 
 /** 内容没通过审核：系统通知，带理由和警告次数 */
 function ModerationItem({ n }: { n: Notification }) {
-  let info: { reason?: string; excerpt?: string; warnings?: number } = {};
+  let info: { reason?: string; excerpt?: string; warnings?: number; where?: string } = {};
   try {
     info = JSON.parse(n.extra || '{}');
   } catch {
@@ -73,7 +73,7 @@ function ModerationItem({ n }: { n: Notification }) {
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div>
-          <b>内容警告</b>：你的帖子没有通过审核，没有发布
+          <b>内容警告</b>：{info.where ? `你在${info.where}发的内容没有通过审核，已被撤回` : '你的帖子没有通过审核，没有发布'}
           <span className="faint"> · {timeAgo(n.createdAt)}</span>
         </div>
         {info.excerpt && <div className="muted clamp notif-excerpt">{info.excerpt}</div>}

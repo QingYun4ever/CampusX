@@ -21,7 +21,7 @@ export const REPORT_REASONS: { id: string; label: string; hint: string; user?: b
   { id: 'other', label: '其他', hint: '在下面写一写原因' },
 ];
 
-function ReportForm({ targetType, targetId }: { targetType: 'post' | 'user'; targetId: number }) {
+function ReportForm({ targetType, targetId, context }: { targetType: 'post' | 'user'; targetId: number; context?: string }) {
   const close = useModalClose();
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
@@ -34,7 +34,9 @@ function ReportForm({ targetType, targetId }: { targetType: 'post' | 'user'; tar
     if (reason === 'other' && !note.trim()) return toast('选「其他」时请写一下原因', 'error');
     setBusy(true);
     try {
-      await api('/reports', { body: { targetType, targetId, reason, note: note.trim() } });
+      // context：在哪里看到的（比如群聊里的哪条消息），附在说明前面给管理员看
+      const full = context ? `${context}\n${note.trim()}`.trim().slice(0, 300) : note.trim();
+      await api('/reports', { body: { targetType, targetId, reason, note: full } });
       setDone(true);
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -93,10 +95,11 @@ function ReportForm({ targetType, targetId }: { targetType: 'post' | 'user'; tar
   );
 }
 
-export function ReportDialog({ targetType, targetId, onClose }: { targetType: 'post' | 'user'; targetId: number; onClose: () => void }) {
+export function ReportDialog({ targetType, targetId, context, title, onClose }: { targetType: 'post' | 'user'; targetId: number; context?: string; title?: string; onClose: () => void }) {
   return (
-    <Modal title={targetType === 'post' ? '举报帖子' : '举报用户'} onClose={onClose} className="report-modal">
-      <ReportForm targetType={targetType} targetId={targetId} />
+    <Modal title={title ?? (targetType === 'post' ? '举报帖子' : '举报用户')} onClose={onClose} className="report-modal">
+      {context && <blockquote className="report-context">{context}</blockquote>}
+      <ReportForm targetType={targetType} targetId={targetId} context={context} />
     </Modal>
   );
 }

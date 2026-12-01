@@ -5,11 +5,13 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Check, Clock, Copy, Crown, ImagePlus, Lock, LogOut, Minus, Plus, Search, Send, Settings, Trash2, Undo2, Users, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Camera, Check, Clock, Copy, Crown, Flag, ImagePlus, Lock, LogOut, Minus, Plus, Search, Send, Settings, ShieldAlert, Trash2, Undo2, Users, X } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
+import { ImageCropper } from '../components/ImageCropper';
+import { ReportDialog } from '../components/Safety';
 import { PlainText } from '../components/PostCard';
 import { Avatar, Empty, Field, Modal, Spinner, Tabs, toast, Verified } from '../components/ui';
-import { api, type GroupInfo, type GroupMember, type GroupMessage, type GroupMessagesPage, type GroupPreview, type GroupSummary, type Page, type User } from '../lib/api';
+import { api, thumb, uploadImage, type GroupInfo, type GroupMember, type GroupMessage, type GroupMessagesPage, type GroupPreview, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { useEscape } from '../lib/escape';
 import { dayKey, dayLabel, hm } from './chat-time';
@@ -17,6 +19,17 @@ import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './D
 import './dm-media.css';
 
 const MESSAGE_MAX_LENGTH = 2000;
+
+/** 群头像：群主上传了就用图，没有就是群名第一个字 */
+export function GroupAvatar({ name, avatar, size }: { name: string; avatar: string | null | undefined; size?: 'md' | 'lg' }) {
+  return avatar ? (
+    <img className={`group-ava img ${size ?? ''}`} src={thumb(avatar, 'avatar')} alt="" draggable={false} />
+  ) : (
+    <span className={`group-ava ${size ?? ''}`} aria-hidden>
+      {name.slice(0, 1)}
+    </span>
+  );
+}
 
 type LocalMessage = GroupMessage & { pending?: boolean; failed?: boolean; localImages?: File[] };
 
@@ -150,9 +163,7 @@ function JoinCard({ id, onJoined }: { id: number; onJoined: () => void }) {
         <Spinner />
       ) : (
         <div className="group-join">
-          <span className="group-ava lg" aria-hidden>
-            {p.name.slice(0, 1)}
-          </span>
+          <GroupAvatar name={p.name} avatar={p.avatar} size="lg" />
           <b>{p.name}</b>
           <span className="muted small">
             群号 {p.id} · {p.memberCount} 人{p.hasPassword && ' · 需要密码'}
@@ -328,6 +339,40 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
     }
   };
   const list = members.data ?? [];
+  const avatarInput = useRef<HTMLInputElement>(null);
+  const [crop, setCrop] = useState<File | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const uploadAvatar = async (file: File) => {
+    setCrop(null);
+    setAvatarBusy(true);
+    try {
+      // 先上传，再交给服务器审核；没过审会直接报错
+      await save({ avatar: await uploadImage(file) }, '群头像已更换');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+  const avatarPicker = group.owner && (
+    <>
+      <input
+        ref={avatarInput}
+        type="file"
+        accept="image/*"
+        hidden
+        aria-label="选择群头像图片"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          if (file) setCrop(file);
+        }}
+      />
+      {crop && (
+        <ImageCropper file={crop} title="裁剪群头像" aspect={1} round output={{ width: 512, height: 512 }} onCancel={() => setCrop(null)} onDone={uploadAvatar} />
+      )}
+    </>
+  );
 
   if (view === 'pull') {
     return (
@@ -351,10 +396,16 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
 
   return (
     <Modal title="群聊信息" onClose={onClose} className="group-settings">
+      {avatarPicker}
       <div className="group-info-head">
-        <span className="group-ava md" aria-hidden>
-          {group.name.slice(0, 1)}
-        </span>
+        {group.owner ? (
+          <button className="group-ava-edit" onClick={() => avatarInput.current?.click()} disabled={avatarBusy} aria-label="更换群头像" title="更换群头像">
+            <GroupAvatar name={group.name} avatar={group.avatar} size="md" />
+            <i>{avatarBusy ? <Clock size={12} /> : <Camera size={12} />}</i>
+          </button>
+        ) : (
+          <GroupAvatar name={group.name} avatar={group.avatar} size="md" />
+        )}
         <div style={{ minWidth: 0 }}>
           <b className="ellipsis">{group.name}</b>
           <span className="muted small">
@@ -430,6 +481,16 @@ function GroupSettings({ group, onClose, onChanged }: { group: GroupInfo; onClos
         </div>
         {group.owner ? (
           <>
+            <div className="group-row-btns">
+              <button className="btn btn-outline sm" disabled={avatarBusy} onClick={() => avatarInput.current?.click()}>
+                <Camera size={15} /> {group.avatar ? '更换群头像' : '上传群头像'}
+              </button>
+              {group.avatar && (
+                <button className="btn btn-text sm" disabled={avatarBusy} onClick={() => save({ avatar: null }, '已恢复默认头像')}>
+                  恢复默认
+                </button>
+              )}
+            </div>
             <Field label="群名" maxLength={30} counter value={name} onChange={setName} />
             <Field label="群简介" multiline maxLength={200} counter value={about} onChange={setAbout} />
             <button
@@ -491,6 +552,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [settings, setSettings] = useState(false);
   const [ctx, setCtx] = useState<Ctx>(null);
+  const [reporting, setReporting] = useState<GroupMessage | null>(null);
   const [reload, setReload] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -551,6 +613,14 @@ export function GroupChatView({ groupId }: { groupId: number }) {
         const r = await api<GroupMessagesPage>(`/groups/${groupId}/messages?after=${pollCursor.current}`);
         if (!alive) return;
         setGroup(r.group);
+        if (r.removed.length) {
+          const removed = new Map(r.removed.map((x) => [x.id, x.moderated]));
+          setMsgs((m) =>
+            m.some((x) => removed.has(x.id) && !x.deleted)
+              ? m.map((x) => (removed.has(x.id) && !x.deleted ? { ...x, deleted: true, moderated: removed.get(x.id)!, content: '', images: [] } : x))
+              : m,
+          );
+        }
         if (r.messages.length) {
           pollCursor.current = r.messages.at(-1)!.id;
           setMsgs((m) => merge(m, r.messages));
@@ -652,6 +722,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
       images: [],
       localImages: attachments?.length ? attachments : undefined,
       deleted: false,
+      moderated: false,
       blocked: false,
       createdAt: retry?.createdAt ?? Date.now(),
       pending: true,
@@ -698,7 +769,6 @@ export function GroupChatView({ groupId }: { groupId: number }) {
 
   const openCtx = (e: MouseEvent, m: LocalMessage) => {
     if (m.kind !== 'text' || m.deleted || m.pending || m.failed) return;
-    if (!m.content && m.sender?.id !== me.id && !group?.owner) return;
     e.preventDefault();
     setCtx({ id: m.id, x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 110) });
   };
@@ -745,9 +815,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
         </button>
         {group && (
           <button className="dm-peer group-head" onClick={() => setSettings(true)}>
-            <span className="group-ava" aria-hidden>
-              {group.name.slice(0, 1)}
-            </span>
+            <GroupAvatar name={group.name} avatar={group.avatar} />
             <span style={{ minWidth: 0 }}>
               <span className="name">
                 <span className="ellipsis">{group.name}</span>
@@ -808,9 +876,15 @@ export function GroupChatView({ groupId }: { groupId: number }) {
                       </span>
                     )}
                     {m.deleted ? (
-                      <span className="dm-text">
-                        <Undo2 size={14} /> 消息已撤回
-                      </span>
+                      m.moderated ? (
+                        <span className="dm-text">
+                          <ShieldAlert size={14} /> 这条消息没有通过审核，已被系统撤回
+                        </span>
+                      ) : (
+                        <span className="dm-text">
+                          <Undo2 size={14} /> 消息已撤回
+                        </span>
+                      )
                     ) : m.blocked ? (
                       <span className="dm-text muted">
                         <i>你已拉黑这位同学，消息不显示</i>
@@ -935,7 +1009,26 @@ export function GroupChatView({ groupId }: { groupId: number }) {
               <Trash2 size={17} /> {contextMessage.sender?.id === me.id ? '撤回' : '删除'}
             </button>
           )}
+          {contextMessage.sender && contextMessage.sender.id !== me.id && (
+            <button
+              onClick={() => {
+                setReporting(contextMessage);
+                setCtx(null);
+              }}
+            >
+              <Flag size={17} /> 举报
+            </button>
+          )}
         </div>
+      )}
+      {reporting?.sender && (
+        <ReportDialog
+          targetType="user"
+          targetId={reporting.sender.id}
+          title="举报群聊消息"
+          context={`群聊「${group?.name ?? ''}」（群号 ${groupId}）里 ${reporting.sender.displayName} 发的消息：${reporting.content.slice(0, 120) || (reporting.images.length ? `[${reporting.images.length} 张图片]` : '（已拉黑，看不到内容）')}${reporting.content && reporting.images.length ? ` [+${reporting.images.length} 张图片]` : ''}`}
+          onClose={() => setReporting(null)}
+        />
       )}
 
       {settings && group && (

@@ -750,6 +750,7 @@ export interface GroupInfo {
   id: number;
   name: string;
   about: string;
+  avatar: string | null;
   hasPassword: boolean;
   memberCount: number;
   owner: boolean;
@@ -760,6 +761,7 @@ export interface GroupPreview {
   id: number;
   name: string;
   about: string;
+  avatar: string | null;
   hasPassword: boolean;
   memberCount: number;
   joined: boolean;
@@ -768,9 +770,10 @@ export interface GroupPreview {
 export interface GroupSummary {
   id: number;
   name: string;
+  avatar: string | null;
   members: number;
   unread: number;
-  last: { id: number; kind: string; senderName: string; content: string; deleted: boolean; blocked: boolean; images: boolean; createdAt: number } | null;
+  last: { id: number; kind: string; senderName: string; content: string; deleted: boolean; moderated: boolean; blocked: boolean; images: boolean; createdAt: number } | null;
   lastActivityAt: number;
 }
 export interface GroupMessage {
@@ -780,6 +783,8 @@ export interface GroupMessage {
   sender: User | null;
   content: string;
   deleted: boolean;
+  /** 没通过 AI 审核，被系统撤回 */
+  moderated: boolean;
   blocked: boolean;
   createdAt: number;
 }
@@ -787,6 +792,7 @@ export interface GroupMessagesPage {
   group: GroupInfo;
   messages: GroupMessage[];
   hasMore: boolean;
+  removed: { id: number; moderated: boolean }[];
 }
 export type GroupMember = User & { owner: boolean; joinedAt: number; lastSeenAt: number | null };
 
@@ -796,6 +802,14 @@ export type CardFace = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
 export interface GameCard {
   gem: Gem | null;
   face: CardFace;
+}
+export interface GameEvent {
+  seq: number;
+  kind: 'start' | 'play' | 'draw' | 'penalty' | 'skip' | 'reverse' | 'pass' | 'yell' | 'catch' | 'timeout' | 'auto' | 'win' | 'leave';
+  seat: number;
+  card?: GameCard;
+  n?: number;
+  target?: number;
 }
 export interface GameSeat {
   name: string;
@@ -830,6 +844,10 @@ export interface GameRoomView {
   canYell: boolean;
   last: { seat: number; card: GameCard } | null;
   log: string[];
+  events: GameEvent[];
+  recent: { seat: number; card: GameCard; seq: number }[];
+  discard: number;
+  turnMs: number;
   result: { winnerSeat: number; payeeSeat: number | null; pot: number; reward: number } | null;
   next: number | null;
   serverNow: number;

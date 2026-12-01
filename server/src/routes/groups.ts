@@ -8,6 +8,7 @@
  * - 群主退群：群交给最早入群的成员；最后一个人走了群就删掉
  * - 前端轮询 /groups/:id/messages?after=<最后一条 id> 拿新消息（和私信一样）
  * - 文字、自定义表情、图片（每条最多 4 张，和私信一样存在本地，只有群成员能看）；被我拉黑的人的消息只显示「已拉黑」
+ * - 审核：开了 AI 审核时，群名 / 简介 / 头像改之前先审；群消息先发出去再在后台审，不通过就撤回并给发的人记警告
  * - 拉人：成员可以把同学直接拉进群（双方没拉黑）；被群主移出的只有群主能拉回来；自己退群的别人不能再拉，只能自己用群号回来
  */
 import { randomBytes, randomInt } from 'node:crypto';
@@ -18,6 +19,9 @@ import { config } from '../config.ts';
 import { hasImageSignature, imageTypes } from '../image-upload.ts';
 import { blockState } from '../serialize.ts';
 import { readImageMessage } from './dm.ts';
+import { setTimeout as wait } from 'node:timers/promises';
+import { describeError, getConfig, review, reviewChat, warnChatAuthor } from '../moderation.ts';
+import { AttachmentError, consumeDraftUploads, siteUploadUrl } from '../site-uploads.ts';
 import { z } from 'zod';
 import { hashPassword, verifyPassword } from '../auth.ts';
 import { all, get, now, run, tx, type Row } from '../db.ts';
@@ -88,10 +92,10 @@ function recordFailure(userId: number, groupId: number) {
 
 const nameOf = (userId: number) => get<{ n: string }>('SELECT display_name AS n FROM users WHERE id = $u', { u: userId })?.n ?? '';
 
-type GroupRow = { id: number; name: string; about: string; owner_id: number; password_hash: string | null; created_at: number };
+type GroupRow = { id: number; name: string; about: string; avatar: string | null; owner_id: number; password_hash: string | null; created_at: number };
 
 function groupOr404(id: number) {
-  const g = get<GroupRow>('SELECT id, name, about, owner_id, password_hash, created_at FROM chat_groups WHERE id = $id', { id });
+  const g = get<GroupRow>('SELECT id, name, about, avatar, owner_id, password_hash, created_at FROM chat_groups WHERE id = $id', { id });
   if (!g) throw new HttpError(404, '群不存在或已解散');
   return g;
 }
@@ -158,6 +162,7 @@ function message(r: Row, meId: number, images: Map<number, string[]>) {
   const deleted = !!r.deleted;
   const blocked = !!r.blocked && r.sender_id !== meId;
   return {
+    moderated: r.review === 2,
     images: deleted || blocked ? [] : (images.get(r.m_id as number) ?? []),
     id: r.m_id as number,
     kind: r.kind as 'text' | 'system',
@@ -170,7 +175,7 @@ function message(r: Row, meId: number, images: Map<number, string[]>) {
 }
 
 const MESSAGE_SELECT = `
-  SELECT m.id AS m_id, m.kind, m.sender_id, m.content, m.deleted, m.created_at AS m_created_at, ${USER_COLS},
+  SELECT m.id AS m_id, m.kind, m.sender_id, m.content, m.deleted, m.review, m.created_at AS m_created_at, ${USER_COLS},
     EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id = $me AND b.blocked_id = m.sender_id) AS blocked
   FROM chat_group_messages m LEFT JOIN users u ON u.id = m.sender_id`;
 
@@ -179,6 +184,7 @@ function groupInfo(g: GroupRow, meId: number) {
     id: g.id,
     name: g.name,
     about: g.about,
+    avatar: g.avatar,
     hasPassword: !!g.password_hash,
     memberCount: memberCount(g.id),
     owner: g.owner_id === meId,
@@ -187,16 +193,180 @@ function groupInfo(g: GroupRow, meId: number) {
   };
 }
 
+/* ---------- AI 审核 ---------- */
+
+const reviewOn = () => {
+  const c = getConfig();
+  return c.enabled && c.reviewGroups !== false ? c : null;
+};
+
+function modLog(groupId: number, groupName: string, senderId: number | null, target: 'message' | 'profile', verdict: string, extra: { category?: string; reason?: string; content?: string; images?: number; latencyMs?: number }) {
+  run(
+    `INSERT INTO chat_group_mod_logs (group_id, group_name, sender_id, target, verdict, category, reason, content, images, latency_ms, created_at)
+     VALUES ($g, $n, $u, $target, $v, $cat, $reason, $content, $images, $lat, $t)`,
+    {
+      g: groupId, n: groupName, u: senderId, target, v: verdict,
+      cat: extra.category ?? '', reason: extra.reason ?? '', content: (extra.content ?? '').slice(0, 2000),
+      images: extra.images ?? 0, lat: extra.latencyMs ?? 0, t: now(),
+    },
+  );
+}
+
+/**
+ * 群资料（群名、简介、头像）改之前同步审核。没通过直接报错；审核接口出问题时按 failPolicy：
+ * hold 就先不让改，pass 就放行。
+ */
+async function screenProfile(userId: number, group: { id: number; name: string }, fields: { name?: string; about?: string; avatar?: string | null }) {
+  const c = reviewOn();
+  const text = [fields.name !== undefined ? `群名：${fields.name}` : '', fields.about ? `群简介：${fields.about}` : ''].filter(Boolean).join('\n');
+  const avatar = fields.avatar ?? null;
+  if (!c || (!text && !avatar)) return;
+  const context = '这是同学建的群聊的资料（群名、群简介，如果有图片就是群头像）。群号可以随便分享，知道群号的人都能看到这些资料。';
+  const deadline = new AbortController();
+  let result: Awaited<ReturnType<typeof review>> | null = null;
+  let error = '';
+  try {
+    result = await Promise.race([review(text, avatar ? [avatar] : [], context, c), wait(20_000, null, { signal: deadline.signal })]);
+    if (!result) error = '审核超时';
+  } catch (e) {
+    if (e instanceof AttachmentError) throw e;
+    error = describeError(e);
+  } finally {
+    deadline.abort();
+  }
+  const content = [text, avatar ? `[头像] ${avatar}` : ''].filter(Boolean).join('\n');
+  if (!result) {
+    modLog(group.id, group.name, userId, 'profile', 'error', { reason: error, content, images: avatar ? 1 : 0 });
+    if (c.failPolicy === 'hold') throw new HttpError(503, '内容审核暂时不可用，过一会儿再试');
+    return;
+  }
+  if (result.verdict === 'block') {
+    modLog(group.id, group.name, userId, 'profile', 'block', { ...result, content, images: avatar ? 1 : 0 });
+    throw new HttpError(400, `没有通过内容审核：${result.reason}`);
+  }
+}
+
+/* 群消息：先发出去，后台排队审核（同时最多审两条） */
+const reviewQueue: number[] = [];
+const queued = new Set<number>();
+let reviewing = 0;
+
+function enqueueReview(id: number) {
+  if (queued.has(id)) return;
+  queued.add(id);
+  reviewQueue.push(id);
+  pumpReviews();
+}
+function pumpReviews() {
+  while (reviewing < 2 && reviewQueue.length) {
+    const id = reviewQueue.shift()!;
+    reviewing++;
+    reviewMessage(id)
+      .catch((e) => console.error('[groups] 审核消息出错', id, e))
+      .finally(() => {
+        reviewing--;
+        queued.delete(id);
+        pumpReviews();
+      });
+  }
+}
+
+async function reviewMessage(id: number) {
+  const m = get<{ group_id: number; sender_id: number | null; content: string; deleted: number; review: number; name: string }>(
+    `SELECT m.group_id, m.sender_id, m.content, m.deleted, m.review, g.name FROM chat_group_messages m
+     JOIN chat_groups g ON g.id = m.group_id WHERE m.id = $id`,
+    { id },
+  );
+  if (!m || m.review !== 1) return;
+  const c = reviewOn();
+  if (m.deleted || !c) {
+    run('UPDATE chat_group_messages SET review = 0 WHERE id = $id', { id });
+    return;
+  }
+  const files = all<{ filename: string }>('SELECT filename FROM chat_group_message_images WHERE message_id = $id ORDER BY position', { id }).map((r) => r.filename);
+  const images: { buffer: Buffer; ext: string }[] = [];
+  for (const filename of files) {
+    const ext = imageExt(filename);
+    const buffer = ext && (await fs.readFile(path.join(groupUploads, filename)).catch(() => null));
+    if (ext && buffer) images.push({ buffer, ext });
+  }
+  const context = `这是群聊「${m.name}」里的一条消息。群聊只有群成员能看到，但群里可能有很多同学，按同样的标准审核。`;
+  let result: Awaited<ReturnType<typeof reviewChat>> | null = null;
+  let error = '';
+  for (let attempt = 0; attempt < 3 && !result; attempt++) {
+    try {
+      result = await reviewChat(m.content, images, plainEmojiFiles(m.content), context, c);
+    } catch (e) {
+      error = describeError(e);
+      if (attempt < 2) await wait(3000 * (attempt + 1));
+    }
+  }
+  if (!result) {
+    // 重试几次还是不行：放行（消息已经发出去了），留一条记录给管理员看
+    run('UPDATE chat_group_messages SET review = 0 WHERE id = $id', { id });
+    modLog(m.group_id, m.name, m.sender_id, 'message', 'error', { reason: error, content: m.content, images: images.length });
+    return;
+  }
+  if (result.verdict === 'pass') {
+    run('UPDATE chat_group_messages SET review = 0 WHERE id = $id AND review = 1', { id });
+    return;
+  }
+  const removed = tx(() => {
+    const now_ = get<{ deleted: number; review: number }>('SELECT deleted, review FROM chat_group_messages WHERE id = $id', { id });
+    modLog(m.group_id, m.name, m.sender_id, 'message', 'block', { ...result, content: m.content, images: images.length });
+    if (!now_ || now_.deleted || now_.review !== 1) return false;
+    run(`UPDATE chat_group_messages SET deleted = 1, content = '', review = 2 WHERE id = $id`, { id });
+    run('DELETE FROM chat_group_message_images WHERE message_id = $id', { id });
+    if (m.sender_id) warnChatAuthor(m.sender_id, result.reason, m.content || (images.length ? '[图片]' : ''), `群聊「${m.name}」`);
+    return true;
+  });
+  if (removed) await removeImages(files);
+}
+
+/** 启动时把上次没审完的消息接着审 */
+export function resumeGroupReviews() {
+  for (const { id } of all<{ id: number }>('SELECT id FROM chat_group_messages WHERE review = 1 ORDER BY id')) enqueueReview(id);
+}
+
 export async function groupRoutes(app: FastifyInstance) {
+  /** 管理员：群聊审核记录（拦截的和出错的） */
+  app.get('/admin/groups/moderation', async (req) => {
+    if (me(req).role !== 'admin') throw new HttpError(403, '需要管理员权限');
+    const q = req.query as { filter?: string; cursor?: string };
+    const verdict = q.filter === 'error' ? 'error' : 'block';
+    const cursor = /^\d+$/.test(q.cursor ?? '') ? Number(q.cursor) : null;
+    const rows = all(
+      `SELECT l.id AS l_id, l.group_id, l.group_name, l.sender_id, l.target, l.verdict, l.category, l.reason, l.content, l.images, l.created_at AS l_created_at, ${USER_COLS} FROM chat_group_mod_logs l LEFT JOIN users u ON u.id = l.sender_id
+       WHERE l.verdict = $v AND ($cursor IS NULL OR l.id < $cursor) ORDER BY l.id DESC LIMIT 30`,
+      { v: verdict, cursor },
+    );
+    return {
+      items: rows.map((r) => ({
+        id: r.l_id as number,
+        groupId: r.group_id as number,
+        groupName: r.group_name as string,
+        target: r.target as string,
+        verdict: r.verdict as string,
+        category: r.category as string,
+        reason: r.reason as string,
+        content: r.content as string,
+        images: r.images as number,
+        sender: r.sender_id ? userPublic(r) : null,
+        createdAt: r.l_created_at as number,
+      })),
+      nextCursor: rows.length >= 30 ? String(rows[rows.length - 1].l_id) : null,
+    };
+  });
+
   /** 我的群：最后一条消息和未读数，按最近活动排 */
   app.get('/groups', async (req) => {
     const user = me(req);
     const rows = all(
-      `SELECT g.id, g.name, g.last_message_at, m.last_read_id,
+      `SELECT g.id, g.name, g.avatar, g.last_message_at, m.last_read_id,
          (SELECT COUNT(*) FROM chat_group_messages x
             WHERE x.group_id = g.id AND x.id > m.last_read_id AND (x.sender_id IS NULL OR x.sender_id <> $me)) AS unread,
          (SELECT COUNT(*) FROM chat_group_members c WHERE c.group_id = g.id) AS members,
-         lm.id AS last_id, lm.kind AS last_kind, lm.content AS last_content, lm.deleted AS last_deleted,
+         lm.id AS last_id, lm.kind AS last_kind, lm.content AS last_content, lm.deleted AS last_deleted, lm.review AS last_review,
          lm.created_at AS last_at, lu.display_name AS last_sender,
          EXISTS(SELECT 1 FROM chat_group_message_images i WHERE i.message_id = lm.id) AS last_images,
          EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id = $me AND b.blocked_id = lm.sender_id) AS last_blocked
@@ -211,6 +381,7 @@ export async function groupRoutes(app: FastifyInstance) {
     return rows.map((r) => ({
       id: r.id as number,
       name: r.name as string,
+      avatar: (r.avatar as string | null) ?? null,
       members: r.members as number,
       unread: r.unread as number,
       last: r.last_id
@@ -220,6 +391,7 @@ export async function groupRoutes(app: FastifyInstance) {
             senderName: (r.last_sender as string | null) ?? '',
             content: r.last_deleted ? '' : r.last_blocked ? '' : (r.last_content as string),
             deleted: !!r.last_deleted,
+            moderated: r.last_review === 2,
             blocked: !!r.last_blocked,
             images: !!r.last_images,
             createdAt: r.last_at as number,
@@ -235,6 +407,7 @@ export async function groupRoutes(app: FastifyInstance) {
     const body = parse(z.object({ name: nameSchema, about: aboutSchema.default(''), password: passwordSchema.nullish() }), req.body);
     const owned = get<{ n: number }>('SELECT COUNT(*) AS n FROM chat_groups WHERE owner_id = $u', { u: user.id })!.n;
     if (owned >= MAX_OWNED) throw new HttpError(400, `每人最多建 ${MAX_OWNED} 个群`);
+    await screenProfile(user.id, { id: 0, name: body.name }, { name: body.name, about: body.about });
     const hash = body.password ? await hashPassword(body.password) : null;
     const id = tx(() => {
       const t = now();
@@ -259,7 +432,7 @@ export async function groupRoutes(app: FastifyInstance) {
     const user = me(req);
     const g = groupOr404(Number((req.params as { id: string }).id));
     const banned = !!get('SELECT 1 FROM chat_group_bans WHERE group_id = $g AND user_id = $u', { g: g.id, u: user.id });
-    return { id: g.id, name: g.name, about: g.about, hasPassword: !!g.password_hash, memberCount: memberCount(g.id), joined: isMember(g.id, user.id), banned };
+    return { id: g.id, name: g.name, about: g.about, avatar: g.avatar, hasPassword: !!g.password_hash, memberCount: memberCount(g.id), joined: isMember(g.id, user.id), banned };
   });
 
   app.post('/groups/:id/join', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
@@ -289,18 +462,35 @@ export async function groupRoutes(app: FastifyInstance) {
     return groupInfo(memberGroup(Number((req.params as { id: string }).id), user.id), user.id);
   });
 
-  /** 群主改群名、简介、密码（password: null 取消密码；不传不改） */
+  /** 群主改群名、简介、头像、密码（avatar / password 传 null 是去掉；不传不改） */
   app.patch('/groups/:id', async (req) => {
     const user = me(req);
     const g = ownerGroup(Number((req.params as { id: string }).id), user.id);
-    const body = parse(z.object({ name: nameSchema.optional(), about: aboutSchema.optional(), password: passwordSchema.nullable().optional() }), req.body);
+    const body = parse(
+      z.object({
+        name: nameSchema.optional(),
+        about: aboutSchema.optional(),
+        avatar: z.string().regex(siteUploadUrl, '图片地址无效').nullable().optional(),
+        password: passwordSchema.nullable().optional(),
+      }),
+      req.body,
+    );
+    const name = body.name !== undefined && body.name !== g.name ? body.name : undefined;
+    const about = body.about !== undefined && body.about !== g.about ? body.about : undefined;
+    const avatar = body.avatar !== undefined && body.avatar !== g.avatar ? body.avatar : undefined;
+    await screenProfile(user.id, g, { name, about, avatar });
     const hash = body.password ? await hashPassword(body.password) : body.password;
     tx(() => {
-      if (body.name !== undefined && body.name !== g.name) {
-        run('UPDATE chat_groups SET name = $n WHERE id = $g', { n: body.name, g: g.id });
-        systemMessage(g.id, user.id, `${nameOf(user.id)} 把群名改成了「${body.name}」`);
+      if (name !== undefined) {
+        run('UPDATE chat_groups SET name = $n WHERE id = $g', { n: name, g: g.id });
+        systemMessage(g.id, user.id, `${nameOf(user.id)} 把群名改成了「${name}」`);
       }
-      if (body.about !== undefined) run('UPDATE chat_groups SET about = $a WHERE id = $g', { a: body.about, g: g.id });
+      if (about !== undefined) run('UPDATE chat_groups SET about = $a WHERE id = $g', { a: about, g: g.id });
+      if (avatar !== undefined) {
+        if (avatar) consumeDraftUploads([avatar], user.id);
+        run('UPDATE chat_groups SET avatar = $a WHERE id = $g', { a: avatar, g: g.id });
+        systemMessage(g.id, user.id, avatar ? `${nameOf(user.id)} 更换了群头像` : `${nameOf(user.id)} 去掉了群头像`);
+      }
       if (hash !== undefined) {
         run('UPDATE chat_groups SET password_hash = $p WHERE id = $g', { p: hash, g: g.id });
         systemMessage(g.id, user.id, hash ? `${nameOf(user.id)} 设置了入群密码` : `${nameOf(user.id)} 取消了入群密码`);
@@ -384,6 +574,13 @@ export async function groupRoutes(app: FastifyInstance) {
         return rows.map((r) => message(r, user.id, images));
       })(),
       hasMore: q.after === undefined && rows.length >= PAGE,
+      // 轮询时顺便告诉前端：别人撤回的、审核撤掉的
+      removed: q.after !== undefined && Number.isSafeInteger(after)
+        ? all<{ id: number; review: number }>(
+            'SELECT id, review FROM chat_group_messages WHERE group_id = $g AND deleted = 1 AND id <= $after ORDER BY id DESC LIMIT 100',
+            { g: g.id, after },
+          ).map((r) => ({ id: r.id, moderated: r.review === 2 }))
+        : [],
     };
   });
 
@@ -425,8 +622,8 @@ export async function groupRoutes(app: FastifyInstance) {
         markEmojisSent(emojis);
         const t = now();
         const mid = Number(run(
-          `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'text', $c, $t)`,
-          { g: g.id, u: user.id, c: content, t },
+          `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, review, created_at) VALUES ($g, $u, 'text', $c, $r, $t)`,
+          { g: g.id, u: user.id, c: content, r: reviewOn() ? 1 : 0, t },
         ).lastId);
         filenames.forEach((filename, position) =>
           run('INSERT INTO chat_group_message_images (message_id, position, filename) VALUES ($id, $p, $f)', { id: mid, p: position, f: filename }),
@@ -439,7 +636,9 @@ export async function groupRoutes(app: FastifyInstance) {
       await removeImages(filenames);
       throw err;
     }
-    return message(get(`${MESSAGE_SELECT} WHERE m.id = $id`, { me: user.id, id })!, user.id, imagesFor([id]));
+    const row = get(`${MESSAGE_SELECT} WHERE m.id = $id`, { me: user.id, id })!;
+    if (row.review === 1) enqueueReview(id);
+    return message(row, user.id, imagesFor([id]));
   });
 
   /** 群聊图片：只有现在还在群里的人能看 */

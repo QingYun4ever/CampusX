@@ -108,6 +108,10 @@ export class CrystalCards {
   get pileCount() {
     return this.pile.length;
   }
+  /** 弃牌堆里压着几张（不算最上面那张） */
+  get discardCount() {
+    return this.discard.length;
+  }
   hand(seat: number) {
     return this.player(seat).hand.map(view);
   }

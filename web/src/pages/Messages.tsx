@@ -29,7 +29,7 @@ import { useEscape } from '../lib/escape';
 import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './DmImage';
 import './dm-media.css';
 import { dayKey, dayLabel, hm, listTime } from './chat-time';
-import { GroupChatView, GroupStart, useGroups } from './GroupChat';
+import { GroupAvatar, GroupChatView, GroupStart, useGroups } from './GroupChat';
 
 /* ---------- 时间显示 ---------- */
 const ONLINE = 5 * 60_000;
@@ -115,9 +115,7 @@ function GroupItem({ g, active, i }: { g: GroupSummary; active: boolean; i: numb
   return (
     <Link to={`/groups/${g.id}`} className={`dm-item ${active ? 'active' : ''}`} style={{ '--i': i } as CSSProperties}>
       <span className="dm-ava">
-        <span className="group-ava md" aria-hidden>
-          {g.name.slice(0, 1)}
-        </span>
+        <GroupAvatar name={g.name} avatar={g.avatar} size="md" />
       </span>
       <span className="dm-item-main">
         <span className="dm-item-top">
@@ -136,7 +134,7 @@ function GroupItem({ g, active, i }: { g: GroupSummary; active: boolean; i: numb
             ) : (
               <>
                 <span className="dm-you">{last.senderName}：</span>
-                {last.deleted ? <i>消息已撤回</i> : last.blocked ? <i>已拉黑</i> : emojiText(last.content) || (last.images ? '[图片]' : '')}
+                {last.deleted ? <i>{last.moderated ? '消息违规，已被系统撤回' : '消息已撤回'}</i> : last.blocked ? <i>已拉黑</i> : emojiText(last.content) || (last.images ? '[图片]' : '')}
               </>
             )}
           </span>
