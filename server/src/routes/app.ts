@@ -108,8 +108,9 @@ export async function appRoutes(app: FastifyInstance) {
   // 旧版 App（0.11、0.12）也靠这个接口提示更新，不能去掉
   app.get('/app/latest', async (_req, reply) => {
     const t = now();
-    // 成功缓存 30 分钟，失败 5 分钟内不再重试；学校同一出口 IP 的人再多也不会撞上 GitHub 的频率限制
-    if (!cached || t - cached.at > (cached.value ? 30 : 5) * 60_000) {
+    // 成功缓存 10 分钟（每小时最多 6 次，远低于 GitHub 每小时 60 次的限制；发版后最多 10 分钟就能检测到），
+    // 失败 5 分钟内不再重试；学校同一出口 IP 的人再多也不会撞上频率限制
+    if (!cached || t - cached.at > (cached.value ? 10 : 5) * 60_000) {
       cached = { at: t, value: await fetchLatest().catch(() => null) };
     }
     reply.header('Cache-Control', 'public, max-age=300');
