@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Crown, Lock, Megaphone, Pencil, Plus, Shield, UserMinus, X } from 'lucide-react';
+import { Bot as BotIcon, ChevronRight, Crown, Lock, Megaphone, Pencil, Plus, Shield, UserMinus, X } from 'lucide-react';
 import { Composer } from '../components/Composer';
 import { Feed } from '../components/Feed';
 import { ImageCropper } from '../components/ImageCropper';
@@ -506,6 +506,7 @@ function TeamModal({ b, onClose }: { b: BoardDetail; onClose: () => void }) {
             </form>
           )}
         </div>
+        <BoardBots b={b} busy={busy} call={call} />
         {isOwner && (
           <div>
             <h4 className="team-h">{b.owner ? '转让吧主' : '设置吧主'}</h4>
@@ -525,6 +526,55 @@ function TeamModal({ b, onClose }: { b: BoardDetail; onClose: () => void }) {
         )}
       </div>
     </Modal>
+  );
+}
+
+/** 吧里的机器人：吧主、吧务可以按用户名拉进来、移出去；机器人的主人也能把自己的机器人撤出 */
+function BoardBots({ b, busy, call }: { b: BoardDetail; busy: boolean; call: (path: string, init: { method?: string; body?: unknown }, ok: string) => Promise<boolean> }) {
+  const me = useMe();
+  const [name, setName] = useState('');
+  const manager = !!b.myRole;
+  if (!manager && !b.bots.length) return null;
+  return (
+    <div>
+      <h4 className="team-h">
+        <BotIcon size={15} /> 机器人 <span className="muted">{b.bots.length} / 10</span>
+      </h4>
+      {!b.bots.length && <p className="muted small">拉进吧的机器人可以在这个吧发帖（比如每天发图）。聊天机器人只能私聊，不能进吧。</p>}
+      {b.bots.map((u) => (
+        <TeamMember
+          key={u.id}
+          u={u}
+          action={
+            manager || u.botOwner === me.username ? (
+              <button
+                className="icon-btn"
+                disabled={busy}
+                aria-label={`移出 ${u.displayName}`}
+                title="移出这个吧"
+                onClick={() => confirm(`把 @${u.username} 移出这个吧？它就不能在这里发帖了。`) && call(`/bots/${u.username}`, { method: 'DELETE' }, '已移出')}
+              >
+                <X size={18} />
+              </button>
+            ) : null
+          }
+        />
+      ))}
+      {manager && b.bots.length < 10 && (
+        <form
+          className="inline-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (name.trim() && (await call('/bots', { body: { username: name.trim().replace(/^@/, '') } }, '已把机器人拉进吧'))) setName('');
+          }}
+        >
+          <Field label="添加机器人（用户名）" value={name} onChange={setName} prefix="@" />
+          <button className="btn btn-primary" disabled={busy || !name.trim()}>
+            添加
+          </button>
+        </form>
+      )}
+    </div>
   );
 }
 

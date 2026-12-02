@@ -31,7 +31,10 @@ import {
   Shield,
   Store,
   Bookmark,
-  User as UserIcon, Gamepad2 } from 'lucide-react';
+  User as UserIcon,
+  Gamepad2,
+  Bot,
+} from 'lucide-react';
 import { api, NOTIFICATION_QUERY, type Board, type SiteStats, type User } from '../lib/api';
 import { CURRENT, hasUnseen } from '../lib/changelog';
 import { useAuth, useMe } from '../lib/auth';
@@ -108,6 +111,9 @@ function AccountMenuItems({ onDone }: { onDone: () => void }) {
       </Link>
       <Link to="/crystals" onClick={onDone}>
         <CrystalIcon size={18} /> 紫水晶
+      </Link>
+      <Link to="/bots" onClick={onDone}>
+        <Bot size={18} /> 我的机器人
       </Link>
       <Link to="/settings" onClick={onDone}>
         <Settings size={18} /> 设置

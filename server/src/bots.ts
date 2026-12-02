@@ -1,18 +1,20 @@
 /**
- * 机器人（仿 Telegram Bot）。
+ * 机器人（仿 Telegram Bot）。机器人是一个不能登录的账号（role = 'bot'，users.bot_owner_id 记着主人），用户名以 bot 结尾。
+ * 注册满 3 天才能建，分三种：
  *
- * - 同学在「我的机器人」里建，机器人是一个不能登录的账号（role = 'bot'，users.bot_owner_id 记着主人），
- *   用户名必须以 bot 结尾。注册满 3 天才能建；普通用户 1 个，Pro 3 个，管理员 10 个
- * - 不写代码也能用（服务器替它干活）：
- *   · /start 欢迎语，可以附上命令按钮
- *   · 自动回复：收到某个命令或关键词，回一段文字，或者从 API 取一张图回过去
- *   · AI 聊天：其他消息交给「内容审核」里配置的模型回（管理员开了才有，每人每天有次数）
- *   · 定时发帖：每天固定时间从 API 取图片 / 文字，发到主人管理的吧里
- * - 写代码：和 Telegram 一样用 token 调 HTTP 接口，/api/bot<token>/<方法>
+ * - 聊天机器人（chat）：主人写一段提示词（人设），同学私聊它，它用 AI 回。只能私聊，不能进吧。
+ *   每个机器人每天能回的次数有上限（主人是 Pro 时更多），每个同学每天也有上限。普通用户 1 个，Pro 2 个。
+ * - 开发者机器人（dev）：用 token 调 HTTP 接口，/api/bot<token>/<方法>，用法和 Telegram 基本一样：
  *   getMe、getUpdates（长轮询）、setWebhook、sendMessage、sendPhoto、editMessageText、deleteMessage、
- *   answerCallbackQuery、setMyCommands、getMyCommands、sendPost（发到吧里）
- *   消息可以带 inline_keyboard（消息下面的按钮）和 keyboard（输入框上方的快捷按钮）
- * - 机器人只能给私聊过它的人发消息；私信和以前一样不审核，发到吧里的帖子照常审核
+ *   answerCallbackQuery、setMyCommands、getMyCommands、sendPost（发到吧里）、getMyBoards、leaveBoard
+ *   消息可以带 inline_keyboard（消息下面的按钮）和 keyboard（输入框上方的快捷按钮）。只有 Pro 能建，1 个。
+ *   App 里只管资料、令牌（随时能看、能重置）和进了哪些吧，别的看开发文档（网页 /bots/docs）。
+ * - Pixiv 日榜机器人（pixiv）：管理员专用，见 pixiv.ts。
+ *
+ * 进吧：吧主、吧务在「吧务团队」里按用户名把开发者机器人或 Pixiv 机器人拉进吧（board_bots），机器人才能在那个吧发帖；
+ * 吧主、吧务、机器人主人都能把它移出去，机器人自己也能调 leaveBoard 退出。聊天机器人不能进吧。
+ * 机器人只能给私聊过它的人发消息；私信和以前一样不审核，发到吧里的帖子照常审核（Pixiv 机器人的图管理员审过，不再审）。
+ * 管理员不受数量限制（每种 10 个）。
  */
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -25,7 +27,7 @@ import { hasImageSignature, imageTypes, type UploadedImage } from './image-uploa
 import { consumeDraftUploads, siteUploadUrl, storeSiteUpload } from './site-uploads.ts';
 import { assertCanInteract } from './serialize.ts';
 import { HttpError, parse } from './util.ts';
-import { FetchError, safeFetch, checkUrl } from './safe-fetch.ts';
+import { checkUrl, FetchError, safeFetch } from './safe-fetch.ts';
 import { generate, getAssistantConfig } from './assistant.ts';
 import { getConfig as getModConfig } from './moderation.ts';
 import { storeBotMessage } from './routes/dm.ts';
@@ -38,17 +40,21 @@ import type { SessionUser } from './auth.ts';
 export interface BotSiteConfig {
   /** 允许同学建机器人 */
   enabled: boolean;
-  /** 允许机器人用 AI 聊天（用的是管理员的模型额度） */
+  /** 聊天机器人能用 AI 回复（用的是管理员的模型额度）；关掉后聊天机器人只回一句「暂时不能聊」 */
   aiEnabled: boolean;
+  /** 每个同学每天和同一个聊天机器人最多聊几句 */
   aiDailyPerUser: number;
-  aiDailyPerBot: number;
+  /** 每个聊天机器人每天最多回几句：主人是普通用户 / Pro（管理员按 Pro 算） */
+  chatDailyFree: number;
+  chatDailyPro: number;
 }
-const SITE_DEFAULTS: BotSiteConfig = { enabled: true, aiEnabled: false, aiDailyPerUser: 30, aiDailyPerBot: 300 };
+const SITE_DEFAULTS: BotSiteConfig = { enabled: true, aiEnabled: false, aiDailyPerUser: 30, chatDailyFree: 60, chatDailyPro: 300 };
 export const botSiteSchema = z.object({
   enabled: z.boolean(),
   aiEnabled: z.boolean(),
   aiDailyPerUser: z.number().int().min(1).max(500),
-  aiDailyPerBot: z.number().int().min(1).max(10_000),
+  chatDailyFree: z.number().int().min(1).max(10_000),
+  chatDailyPro: z.number().int().min(1).max(10_000),
 });
 export function getBotSiteConfig(): BotSiteConfig {
   const row = get<{ value: string }>("SELECT value FROM settings WHERE key = 'bots'");
@@ -65,27 +71,18 @@ export function saveBotSiteConfig(c: BotSiteConfig) {
 
 /* ---------------- 数据 ---------------- */
 
+export type BotKind = 'chat' | 'dev' | 'pixiv';
+export const BOT_KINDS: BotKind[] = ['chat', 'dev', 'pixiv'];
 export interface BotCommand { command: string; description: string }
-export interface BotRule {
-  /** /命令 或者关键词 */
-  trigger: string;
-  text: string;
-  /** 从这个地址取图（直接返回图片，或者返回 JSON） */
-  imageUrl: string;
-  /** JSON 里图片地址的路径，比如 data.0.url；留空自动找 */
-  imagePath: string;
-  textPath: string;
-}
+/** 聊天机器人的设定（开发者机器人只用 welcome） */
 export interface BotReplies {
   welcome: string;
-  /** /start 时附上命令按钮 */
+  /** /start 时附上命令按钮（开发者机器人） */
   keyboard: boolean;
-  rules: BotRule[];
-  ai: { enabled: boolean; persona: string };
-  /** 没有匹配、也没开 AI 时回的话；空就不回 */
-  fallback: string;
+  /** 提示词：它是谁、怎么说话 */
+  persona: string;
 }
-const REPLY_DEFAULTS: BotReplies = { welcome: '', keyboard: true, rules: [], ai: { enabled: false, persona: '' }, fallback: '' };
+const REPLY_DEFAULTS: BotReplies = { welcome: '', keyboard: true, persona: '' };
 
 export interface BotMarkup {
   inline?: { text: string; data?: string; url?: string }[][];
@@ -93,10 +90,13 @@ export interface BotMarkup {
   removeKeyboard?: boolean;
 }
 
-interface BotRow {
+export interface BotRow {
   user_id: number;
   owner_id: number;
+  kind: BotKind;
   token_hash: string;
+  token: string;
+  config: string;
   commands: string;
   replies: string;
   webhook_url: string;
@@ -107,11 +107,12 @@ interface BotRow {
   created_at: number;
 }
 
-const botRow = (id: number) => get<BotRow>('SELECT * FROM bots WHERE user_id = $id', { id });
+export const botRow = (id: number) => get<BotRow>('SELECT * FROM bots WHERE user_id = $id', { id });
 const parseReplies = (s: string): BotReplies => {
   try {
     const r = JSON.parse(s);
-    return { ...REPLY_DEFAULTS, ...r, ai: { ...REPLY_DEFAULTS.ai, ...(r.ai ?? {}) } };
+    // 以前的格式：人设在 ai.persona 里
+    return { welcome: r.welcome ?? '', keyboard: r.keyboard ?? true, persona: r.persona ?? r.ai?.persona ?? '' };
   } catch {
     return { ...REPLY_DEFAULTS };
   }
@@ -134,12 +135,34 @@ function userBrief(id: number) {
 
 /* ---------------- 建 / 改 ---------------- */
 
+/** 各种机器人能建几个 */
+function kindMax(user: SessionUser, kind: BotKind) {
+  if (kind === 'pixiv') return user.role === 'admin' ? 1 : 0;
+  if (user.role === 'admin') return 10;
+  const pro = isPro(user.id);
+  return kind === 'chat' ? (pro ? PRO_PERKS.chatBots : 1) : pro ? PRO_PERKS.devBots : 0;
+}
+
 export function botQuota(user: SessionUser) {
-  const used = get<{ n: number }>('SELECT COUNT(*) AS n FROM bots WHERE owner_id = $u', { u: user.id })!.n;
-  const max = user.role === 'admin' ? 10 : isPro(user.id) ? PRO_PERKS.bots : 1;
+  const counts = new Map(all<{ kind: BotKind; n: number }>('SELECT kind, COUNT(*) AS n FROM bots WHERE owner_id = $u GROUP BY kind', { u: user.id }).map((r) => [r.kind, r.n]));
   const created = get<{ created_at: number }>('SELECT created_at FROM users WHERE id = $u', { u: user.id })?.created_at ?? 0;
   const readyAt = created + CRYSTAL.createMinDays * 86_400_000;
-  return { used, max, proMax: PRO_PERKS.bots, minDays: CRYSTAL.createMinDays, readyAt: readyAt > now() && user.role !== 'admin' ? readyAt : null, enabled: getBotSiteConfig().enabled };
+  const site = getBotSiteConfig();
+  const pro = user.role === 'admin' || isPro(user.id);
+  return {
+    chat: { used: counts.get('chat') ?? 0, max: kindMax(user, 'chat') },
+    dev: { used: counts.get('dev') ?? 0, max: kindMax(user, 'dev') },
+    pixiv: user.role === 'admin' ? { used: counts.get('pixiv') ?? 0, max: 1 } : null,
+    pro,
+    proChat: PRO_PERKS.chatBots,
+    proDev: PRO_PERKS.devBots,
+    /** 我的聊天机器人每天能回几句 */
+    chatDaily: pro ? site.chatDailyPro : site.chatDailyFree,
+    chatDailyPro: site.chatDailyPro,
+    minDays: CRYSTAL.createMinDays,
+    readyAt: readyAt > now() && user.role !== 'admin' ? readyAt : null,
+    enabled: site.enabled,
+  };
 }
 
 const usernameSchema = z
@@ -148,16 +171,25 @@ const usernameSchema = z
   .regex(/^[A-Za-z][A-Za-z0-9_]{1,20}bot$/i, '用户名要以 bot 结尾，5–24 位字母、数字或下划线，字母开头');
 
 export const createBotSchema = z.object({
+  kind: z.enum(BOT_KINDS).default('chat'),
   username: usernameSchema,
   displayName: z.string().trim().min(1, '请填写名字').max(20, '名字最多 20 字'),
+  persona: z.string().trim().max(2000, '提示词最多 2000 字').default(''),
 });
+
+const KIND_NAME: Record<BotKind, string> = { chat: '聊天机器人', dev: '开发者机器人', pixiv: 'Pixiv 日榜机器人' };
 
 export function createBot(owner: SessionUser, body: z.infer<typeof createBotSchema>) {
   const q = botQuota(owner);
   if (!q.enabled && owner.role !== 'admin') throw new HttpError(403, '管理员暂时关闭了创建机器人');
   if (q.readyAt) throw new HttpError(403, `注册满 ${q.minDays} 天后才能创建机器人`);
-  if (q.used >= q.max) {
-    throw new HttpError(403, q.max < q.proMax ? `最多建 ${q.max} 个机器人，开通 Pro 可以建 ${q.proMax} 个` : `最多建 ${q.max} 个机器人`);
+  const max = kindMax(owner, body.kind);
+  const used = body.kind === 'pixiv' ? q.pixiv?.used ?? 0 : q[body.kind].used;
+  if (used >= max) {
+    if (body.kind === 'pixiv') throw new HttpError(403, max ? '已经有一个 Pixiv 日榜机器人了' : '只有管理员能建 Pixiv 日榜机器人');
+    if (body.kind === 'dev' && !q.pro) throw new HttpError(403, `开发者机器人是 Pro 专属，开通 Pro 后可以建 ${PRO_PERKS.devBots} 个`);
+    if (body.kind === 'chat' && !q.pro) throw new HttpError(403, `普通账号只能建 1 个聊天机器人，开通 Pro 可以建 ${PRO_PERKS.chatBots} 个`);
+    throw new HttpError(403, `最多建 ${max} 个${KIND_NAME[body.kind]}`);
   }
   return tx(() => {
     if (get('SELECT 1 FROM users WHERE username = $u', { u: body.username })) throw new HttpError(409, `@${body.username} 已经有人用了`);
@@ -167,8 +199,14 @@ export function createBot(owner: SessionUser, body: z.infer<typeof createBotSche
        VALUES ($u, '!bot', $n, '', 'bot', $o, $t, 999)`,
       { u: body.username, n: body.displayName, o: owner.id, t },
     ).lastId);
-    const token = newToken(id);
-    run('INSERT INTO bots (user_id, owner_id, token_hash, created_at) VALUES ($id, $o, $h, $t)', { id, o: owner.id, h: hashToken(token), t });
+    // 只有开发者机器人有能用的令牌；别的存一个谁也算不出来的哈希
+    const token = body.kind === 'dev' ? newToken(id) : '';
+    const replies: BotReplies = { ...REPLY_DEFAULTS, persona: body.kind === 'chat' ? body.persona : '' };
+    run(
+      `INSERT INTO bots (user_id, owner_id, kind, token_hash, token, replies, created_at)
+       VALUES ($id, $o, $k, $h, $tok, $r, $t)`,
+      { id, o: owner.id, k: body.kind, h: token ? hashToken(token) : crypto.randomBytes(32).toString('hex'), tok: token, r: JSON.stringify(replies), t },
+    );
     return { id, token };
   });
 }
@@ -184,31 +222,18 @@ const commandSchema = z.object({
   command: z.string().trim().toLowerCase().regex(/^[a-z0-9_]{1,32}$/, '命令只能是 1–32 位小写字母、数字或下划线'),
   description: z.string().trim().min(1, '每个命令要写一句说明').max(60, '命令说明最多 60 字'),
 });
-const ruleSchema = z.object({
-  trigger: z.string().trim().min(1, '触发词不能为空').max(40),
-  text: z.string().trim().max(1000).default(''),
-  imageUrl: z.string().trim().max(500).default(''),
-  imagePath: z.string().trim().max(100).default(''),
-  textPath: z.string().trim().max(100).default(''),
-}).refine((r) => r.text || r.imageUrl, '自动回复要写回复内容，或者填一个取图地址');
 export const patchBotSchema = z.object({
   displayName: z.string().trim().min(1).max(20).optional(),
   bio: z.string().trim().max(160, '简介最多 160 字').optional(),
   avatar: z.string().regex(siteUploadUrl, '图片地址无效').nullable().optional(),
-  commands: z.array(commandSchema).max(20, '最多 20 个命令').optional(),
-  replies: z.object({
-    welcome: z.string().trim().max(1000),
-    keyboard: z.boolean(),
-    rules: z.array(ruleSchema).max(30, '最多 30 条自动回复'),
-    ai: z.object({ enabled: z.boolean(), persona: z.string().trim().max(1000) }),
-    fallback: z.string().trim().max(500),
-  }).optional(),
+  welcome: z.string().trim().max(1000, '欢迎语最多 1000 字').optional(),
+  persona: z.string().trim().max(2000, '提示词最多 2000 字').optional(),
   clearWebhook: z.boolean().optional(),
 });
 
 export function patchBot(user: SessionUser, id: number, body: z.infer<typeof patchBotSchema>) {
   const b = ownedBot(user, id);
-  for (const r of body.replies?.rules ?? []) if (r.imageUrl) checkUrl(r.imageUrl);
+  if (body.persona !== undefined && b.kind !== 'chat') throw new HttpError(400, '只有聊天机器人有提示词');
   tx(() => {
     if (body.avatar) consumeDraftUploads([body.avatar], user.id);
     run(
@@ -216,8 +241,12 @@ export function patchBot(user: SessionUser, id: number, body: z.infer<typeof pat
          avatar = CASE WHEN $setAvatar THEN $avatar ELSE avatar END WHERE id = $id`,
       { n: body.displayName ?? null, bio: body.bio ?? null, setAvatar: body.avatar === undefined ? 0 : 1, avatar: body.avatar ?? null, id },
     );
-    if (body.commands) run('UPDATE bots SET commands = $c WHERE user_id = $id', { c: JSON.stringify(dedupe(body.commands)), id });
-    if (body.replies) run('UPDATE bots SET replies = $r WHERE user_id = $id', { r: JSON.stringify(body.replies), id });
+    if (body.welcome !== undefined || body.persona !== undefined) {
+      const r = parseReplies(b.replies);
+      run('UPDATE bots SET replies = $r WHERE user_id = $id', {
+        r: JSON.stringify({ ...r, welcome: body.welcome ?? r.welcome, persona: body.persona ?? r.persona }), id,
+      });
+    }
     if (body.clearWebhook) run("UPDATE bots SET webhook_url = '', webhook_secret = '', webhook_error = '' WHERE user_id = $id", { id });
   });
   if (body.clearWebhook) stopWebhook(id);
@@ -226,11 +255,12 @@ export function patchBot(user: SessionUser, id: number, body: z.infer<typeof pat
 const dedupe = (cmds: BotCommand[]) => [...new Map(cmds.map((c) => [c.command, c])).values()];
 
 export function resetToken(user: SessionUser, id: number) {
-  ownedBot(user, id);
+  const b = ownedBot(user, id);
+  if (b.kind !== 'dev') throw new HttpError(400, '只有开发者机器人有令牌');
   const token = newToken(id);
   run(
-    "UPDATE bots SET token_hash = $h, webhook_url = '', webhook_secret = '', webhook_error = '', last_api_at = NULL WHERE user_id = $id",
-    { h: hashToken(token), id },
+    "UPDATE bots SET token_hash = $h, token = $tok, webhook_url = '', webhook_secret = '', webhook_error = '', last_api_at = NULL WHERE user_id = $id",
+    { h: hashToken(token), tok: token, id },
   );
   stopWebhook(id);
   wake(id);
@@ -245,28 +275,43 @@ export function deleteBot(user: SessionUser, id: number) {
   wake(id);
 }
 
+/** 聊天机器人今天回了几句、最多几句 */
+function chatUsage(b: BotRow) {
+  const site = getBotSiteConfig();
+  const owner = get<{ role: string }>('SELECT role FROM users WHERE id = $id', { id: b.owner_id });
+  const limit = owner?.role === 'admin' || isPro(b.owner_id) ? site.chatDailyPro : site.chatDailyFree;
+  const used = get<{ n: number }>('SELECT COALESCE(SUM(n), 0) AS n FROM bot_ai_usage WHERE bot_id = $b AND day = $d', { b: b.user_id, d: dayOf(now()) })!.n;
+  return { used, limit };
+}
+
 export function botDTO(id: number) {
   const b = botRow(id)!;
   const u = get<{ username: string; display_name: string; bio: string; avatar: string | null }>(
     'SELECT username, display_name, bio, avatar FROM users WHERE id = $id', { id },
   )!;
   const owner = get<{ username: string; display_name: string }>('SELECT username, display_name FROM users WHERE id = $id', { id: b.owner_id });
+  const replies = parseReplies(b.replies);
   return {
     id,
+    kind: b.kind,
     username: u.username,
     displayName: u.display_name,
     bio: u.bio,
     avatar: u.avatar,
     disabled: !!b.disabled,
     owner: owner ? { username: owner.username, displayName: owner.display_name } : null,
+    welcome: replies.welcome,
+    persona: b.kind === 'chat' ? replies.persona : '',
+    chatUsage: b.kind === 'chat' ? chatUsage(b) : null,
     commands: parseCommands(b.commands),
-    replies: parseReplies(b.replies),
+    /** 开发者机器人的令牌；以前建的只存了哈希，是空的，要重置才有 */
+    token: b.kind === 'dev' ? b.token : null,
     webhook: { url: b.webhook_url, error: b.webhook_error },
     pendingUpdates: get<{ n: number }>('SELECT COUNT(*) AS n FROM bot_updates WHERE bot_id = $id', { id })!.n,
     lastApiAt: b.last_api_at,
     createdAt: b.created_at,
     chats: get<{ n: number }>('SELECT COUNT(DISTINCT sender_id) AS n FROM dm_messages WHERE recipient_id = $id', { id })!.n,
-    jobs: all<JobRow>('SELECT * FROM bot_jobs WHERE bot_id = $id ORDER BY id', { id }).map(jobDTO),
+    boards: botBoards(id).map((x) => ({ slug: x.slug, name: x.name })),
   };
 }
 
@@ -286,10 +331,49 @@ export function botInfo(username: string) {
   const owner = get<{ username: string; display_name: string }>('SELECT username, display_name FROM users WHERE id = $id', { id: b.owner_id });
   return {
     id: u.id,
-    commands: parseCommands(b.commands),
+    kind: b.kind,
+    commands: b.kind === 'dev' ? parseCommands(b.commands) : [],
     disabled: !!b.disabled,
     owner: owner ? { username: owner.username, displayName: owner.display_name } : null,
   };
+}
+
+/* ---------------- 进吧 ---------------- */
+
+/** 机器人在哪些吧里（能发帖） */
+export function botBoards(botId: number) {
+  return all<{ id: number; slug: string; name: string }>(
+    'SELECT b.id, b.slug, b.name FROM board_bots x JOIN boards b ON b.id = x.board_id WHERE x.bot_id = $bot ORDER BY x.created_at',
+    { bot: botId },
+  );
+}
+
+export const MAX_BOARD_BOTS = 10;
+
+/** 吧主 / 吧务把机器人拉进吧（调用方已经查过权限） */
+export function addBotToBoard(boardId: number, username: string, by: number) {
+  const u = get<{ id: number }>("SELECT id FROM users WHERE username = $u AND role = 'bot'", { u: username.replace(/^@/, '') });
+  const b = u && botRow(u.id);
+  if (!b) throw new HttpError(404, `没有 @${username.replace(/^@/, '')} 这个机器人`);
+  if (b.kind === 'chat') throw new HttpError(400, '聊天机器人只能私聊，不能进吧');
+  if (b.disabled) throw new HttpError(400, '这个机器人已被管理员停用');
+  if (get('SELECT 1 FROM board_bots WHERE board_id = $b AND bot_id = $bot', { b: boardId, bot: b.user_id })) throw new HttpError(409, '它已经在这个吧里了');
+  if (get<{ n: number }>('SELECT COUNT(*) AS n FROM board_bots WHERE board_id = $b', { b: boardId })!.n >= MAX_BOARD_BOTS) {
+    throw new HttpError(400, `每个吧最多 ${MAX_BOARD_BOTS} 个机器人`);
+  }
+  run('INSERT INTO board_bots (board_id, bot_id, added_by, created_at) VALUES ($b, $bot, $by, $t)', { b: boardId, bot: b.user_id, by, t: now() });
+}
+
+export function removeBotFromBoard(boardId: number, botId: number) {
+  run('DELETE FROM board_bots WHERE board_id = $b AND bot_id = $bot', { b: boardId, bot: botId });
+}
+
+/** 机器人主人在机器人页面里把它从某个吧移出去 */
+export function leaveBoard(user: SessionUser, botId: number, slug: string) {
+  ownedBot(user, botId);
+  const board = get<{ id: number }>('SELECT id FROM boards WHERE slug = $s', { s: slug });
+  if (board) removeBotFromBoard(board.id, botId);
+  return botDTO(botId);
 }
 
 /* ---------------- 按钮 ---------------- */
@@ -464,49 +548,43 @@ async function autoReply(b: BotRow, userId: number, text: string) {
   const replies = parseReplies(b.replies);
   const commands = parseCommands(b.commands);
   const cmd = commandOf(text);
-  const external = hasConsumer(b);
-  const send = (content: string, images: UploadedImage[] = [], markup: BotMarkup | null = null) =>
-    storeBotMessage(b.user_id, userId, content.slice(0, 2000), images, markup, () => requireActiveBot(b.user_id, b.token_hash));
+  const send = (content: string, markup: BotMarkup | null = null) =>
+    storeBotMessage(b.user_id, userId, content.slice(0, 2000), [], markup, () => requireActiveBot(b.user_id, b.token_hash));
+  const name = () => get<{ display_name: string }>('SELECT display_name FROM users WHERE id = $id', { id: b.user_id })?.display_name ?? '';
 
-  // 自动回复规则：命令完全一样，或者消息里有关键词
-  const rule = replies.rules.find((r) => (r.trigger.startsWith('/') ? cmd === r.trigger.slice(1).toLowerCase() : !cmd && text.includes(r.trigger)));
-  if (rule) {
-    let content = rule.text;
-    const images: UploadedImage[] = [];
-    if (rule.imageUrl) {
-      try {
-        const got = await fetchFromApi(rule.imageUrl, rule.imagePath, rule.textPath, rule.text.includes('{text}'));
-        if (got.image) images.push(got.image);
-        if (got.text) content = content.includes('{text}') ? content.replaceAll('{text}', got.text) : content || got.text;
-      } catch (e) {
-        content = content || `取图失败：${(e as Error).message}`;
-      }
+  if (b.kind === 'chat') {
+    if (cmd === 'start') {
+      await send(replies.welcome || `你好，我是 ${name()}，想聊什么直接发给我吧。`);
+      return;
     }
-    content = content.replaceAll('{text}', '');
-    if (content || images.length) await send(content, images);
-    return;
-  }
-  if (cmd === 'start') {
-    if (!replies.welcome && external) return;
-    const name = get<{ display_name: string }>('SELECT display_name FROM users WHERE id = $id', { id: b.user_id })?.display_name ?? '';
-    const list = commands.length ? `\n\n可以用的命令：\n${commands.map((c) => `/${c.command} ${c.description}`).join('\n')}` : '';
-    await send(replies.welcome || `你好，我是 ${name}。${list}`, [], replies.keyboard ? commandKeyboard(commands) : null);
-    return;
-  }
-  if (cmd === 'help' && !external) {
-    await send(commands.length ? commands.map((c) => `/${c.command} ${c.description}`).join('\n') : '这个机器人还没有设置命令。');
-    return;
-  }
-  // 其余的：外面有程序接管时不插手
-  if (external) return;
-  if (replies.ai.enabled && getBotSiteConfig().aiEnabled && text.trim()) {
+    if (!text.trim()) return;
+    if (!getBotSiteConfig().aiEnabled) {
+      await send('管理员暂时关闭了 AI 聊天，我现在回不了你，过段时间再来吧。');
+      return;
+    }
     enqueueAi(b.user_id, userId);
     return;
   }
-  if (replies.fallback) await send(replies.fallback);
+
+  if (b.kind === 'pixiv') {
+    if (cmd === 'start' || cmd === 'help') {
+      const boards = botBoards(b.user_id).map((x) => `「${x.name}」`).join('、');
+      await send(replies.welcome || `我是 ${name()}，每天从 Pixiv 日榜挑图，管理员看过以后发到${boards || '吧'}里。私聊我没有别的功能。`);
+    }
+    return;
+  }
+
+  // 开发者机器人：外面有程序在接（最近 2 分钟调过接口，或者设了 webhook）就全交给它；没有时替它回 /start 和 /help
+  if (hasConsumer(b)) return;
+  const list = commands.map((c) => `/${c.command} ${c.description}`).join('\n');
+  if (cmd === 'start') {
+    await send(replies.welcome || `你好，我是 ${name()}。${list ? `\n\n可以用的命令：\n${list}` : ''}`, replies.keyboard ? commandKeyboard(commands) : null);
+  } else if (cmd === 'help') {
+    await send(list || '这个机器人还没有设置命令。');
+  }
 }
 
-/* ---------------- AI 聊天 ---------------- */
+/* ---------------- AI 聊天（聊天机器人） ---------------- */
 
 const aiQueue: { botId: number; userId: number }[] = [];
 let aiActive = 0;
@@ -532,15 +610,20 @@ async function aiReply(botId: number, userId: number) {
   if (publicMaintenance()) return;
   const site = getBotSiteConfig();
   const b = botRow(botId);
-  if (!b || b.disabled) return;
+  if (!b || b.disabled || b.kind !== 'chat') return;
   const replies = parseReplies(b.replies);
   const day = dayOf(now());
+  const say = (text: string) => storeBotMessage(botId, userId, text, [], null, () => requireActiveBot(botId, b.token_hash));
   const usedUser = get<{ n: number }>('SELECT n FROM bot_ai_usage WHERE bot_id = $b AND user_id = $u AND day = $d', { b: botId, u: userId, d: day })?.n ?? 0;
-  const usedBot = get<{ n: number }>('SELECT COALESCE(SUM(n), 0) AS n FROM bot_ai_usage WHERE bot_id = $b AND day = $d', { b: botId, d: day })!.n;
-  if (usedUser >= site.aiDailyPerUser || usedBot >= site.aiDailyPerBot) {
-    if (usedUser === site.aiDailyPerUser) {
-      run('INSERT INTO bot_ai_usage (bot_id, user_id, day, n) VALUES ($b, $u, $d, $n) ON CONFLICT DO UPDATE SET n = n + 1', { b: botId, u: userId, d: day, n: 1 });
-      await storeBotMessage(botId, userId, `今天和我聊天的次数用完了（每天 ${site.aiDailyPerUser} 次），明天再来吧。`, [], null, () => requireActiveBot(botId, b.token_hash));
+  const bot = chatUsage(b);
+  // 超了只提醒一次（记一笔多出来的次数，下次就不再提醒）
+  const over = usedUser >= site.aiDailyPerUser ? usedUser === site.aiDailyPerUser : bot.used >= bot.limit ? bot.used === bot.limit : null;
+  if (over !== null) {
+    if (over) {
+      run('INSERT INTO bot_ai_usage (bot_id, user_id, day, n) VALUES ($b, $u, $d, 1) ON CONFLICT DO UPDATE SET n = n + 1', { b: botId, u: userId, d: day });
+      await say(usedUser >= site.aiDailyPerUser
+        ? `今天和我聊天的次数用完了（每人每天 ${site.aiDailyPerUser} 句），明天再来吧。`
+        : '我今天说了太多话，要休息了，明天再来找我吧。');
     }
     return;
   }
@@ -551,19 +634,19 @@ async function aiReply(botId: number, userId: number) {
   const owner = get<{ username: string }>('SELECT username FROM users WHERE id = $id', { id: b.owner_id });
   const history = all<{ sender_id: number; content: string }>(
     `SELECT sender_id, content FROM dm_messages WHERE deleted = 0 AND
-       ((sender_id = $b AND recipient_id = $u) OR (sender_id = $u AND recipient_id = $b)) ORDER BY id DESC LIMIT 12`,
+       ((sender_id = $b AND recipient_id = $u) OR (sender_id = $u AND recipient_id = $b)) ORDER BY id DESC LIMIT 16`,
     { b: botId, u: userId },
   ).reverse();
   const system = [
     `你是校园论坛「校墙」上的一个聊天机器人，名字叫「${me.display_name}」（@${me.username}），由同学 @${owner?.username ?? '?'} 创建。`,
     me.bio ? `你的简介：${me.bio}` : '',
-    replies.ai.persona ? `创建者给你的设定（只要不违反下面的规矩就照做）：\n${replies.ai.persona}` : '',
+    replies.persona ? `创建者给你的设定（只要不违反下面的规矩就照做）：\n${replies.persona}` : '',
     '规矩：用简体中文回答，简短自然，一般不超过 200 字；不确定的事直接说不知道，不要编造学校或论坛里的事；不帮忙抄作业、考试作弊；不输出违法、色情、暴力、歧视的内容；不要说自己是哪家公司的模型。',
   ].filter(Boolean).join('\n\n');
   const transcript = history.map((h) => `${h.sender_id === botId ? '你' : '同学'}：${h.content || '[图片]'}`).join('\n');
   const raw = await generate(system, `下面是你和同学的私聊记录，请回复最后一条：\n\n${transcript}`, [], { ...getAssistantConfig() });
   const text = raw.trim().slice(0, 1500);
-  if (text) await storeBotMessage(botId, userId, text, [], null, () => requireActiveBot(botId, b.token_hash));
+  if (text) await say(text);
 }
 
 /* ---------------- 按钮回调 ---------------- */
@@ -690,188 +773,7 @@ export async function fetchFromApi(url: string, imagePath = '', textPath = '', a
   return { image: { buffer: img.body, ext } as UploadedImage, text, imageUrl };
 }
 
-/* ---------------- 定时发帖 ---------------- */
-
-interface JobRow {
-  id: number;
-  bot_id: number;
-  board_id: number;
-  times: string;
-  source_url: string;
-  image_path: string;
-  text_path: string;
-  caption: string;
-  enabled: number;
-  last_slot: string;
-  last_run_at: number | null;
-  last_error: string;
-  last_post_id: number | null;
-  created_at: number;
-}
-
-function jobDTO(j: JobRow) {
-  const board = get<{ slug: string; name: string }>('SELECT slug, name FROM boards WHERE id = $id', { id: j.board_id });
-  return {
-    id: j.id,
-    board: board ? { slug: board.slug, name: board.name } : null,
-    times: JSON.parse(j.times) as string[],
-    sourceUrl: j.source_url,
-    imagePath: j.image_path,
-    textPath: j.text_path,
-    caption: j.caption,
-    enabled: !!j.enabled,
-    lastRunAt: j.last_run_at,
-    lastError: j.last_error,
-    lastPostId: j.last_post_id,
-  };
-}
-
-export const jobSchema = z.object({
-  boardSlug: z.string().min(1, '请选择吧'),
-  times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '时间格式是 HH:MM')).min(1, '至少设一个时间').max(6, '每天最多发 6 次'),
-  sourceUrl: z.string().trim().min(1, '请填写取图地址').max(500),
-  imagePath: z.string().trim().max(100).default(''),
-  textPath: z.string().trim().max(100).default(''),
-  caption: z.string().trim().max(500).default(''),
-  enabled: z.boolean().default(true),
-});
-
-/** 机器人能往哪些吧发：主人是吧主、吧务的吧（管理员：所有吧） */
-export function postableBoards(ownerId: number) {
-  const owner = get<{ role: string }>('SELECT role FROM users WHERE id = $id', { id: ownerId });
-  if (owner?.role === 'admin') return all<{ id: number; slug: string; name: string }>('SELECT id, slug, name FROM boards ORDER BY name');
-  return all<{ id: number; slug: string; name: string }>(
-    `SELECT id, slug, name FROM boards WHERE owner_id = $u
-     OR id IN (SELECT board_id FROM board_mods WHERE user_id = $u) ORDER BY name`,
-    { u: ownerId },
-  );
-}
-
-function boardFor(ownerId: number, slug: string) {
-  const b = postableBoards(ownerId).find((x) => x.slug === slug);
-  if (!b) throw new HttpError(403, '只能发到你当吧主或吧务的吧');
-  return b;
-}
-
-export function saveJob(user: SessionUser, botId: number, jobId: number | null, raw: unknown) {
-  const b = ownedBot(user, botId);
-  const body = parse(jobSchema, raw);
-  checkUrl(body.sourceUrl);
-  const board = boardFor(b.owner_id, body.boardSlug);
-  const times = [...new Set(body.times)].sort();
-  if (jobId === null) {
-    if (get<{ n: number }>('SELECT COUNT(*) AS n FROM bot_jobs WHERE bot_id = $b', { b: botId })!.n >= 5) throw new HttpError(400, '每个机器人最多 5 个定时任务');
-    // 新任务从现在开始算，已经过了的钟点今天不补发
-    run(
-      `INSERT INTO bot_jobs (bot_id, board_id, times, source_url, image_path, text_path, caption, enabled, last_slot, created_at)
-       VALUES ($b, $board, $times, $url, $ip, $tp, $c, $e, $slot, $t)`,
-      { b: botId, board: board.id, times: JSON.stringify(times), url: body.sourceUrl, ip: body.imagePath, tp: body.textPath, c: body.caption, e: body.enabled ? 1 : 0, slot: currentSlot(times) ?? '', t: now() },
-    );
-  } else {
-    const r = run(
-      `UPDATE bot_jobs SET board_id = $board, times = $times, source_url = $url, image_path = $ip, text_path = $tp, caption = $c, enabled = $e
-       WHERE id = $id AND bot_id = $b`,
-      { board: board.id, times: JSON.stringify(times), url: body.sourceUrl, ip: body.imagePath, tp: body.textPath, c: body.caption, e: body.enabled ? 1 : 0, id: jobId, b: botId },
-    );
-    if (!r.changes) throw new HttpError(404, '没有这个任务');
-  }
-  return botDTO(botId);
-}
-
-export function deleteJob(user: SessionUser, botId: number, jobId: number) {
-  ownedBot(user, botId);
-  run('DELETE FROM bot_jobs WHERE id = $id AND bot_id = $b', { id: jobId, b: botId });
-  return botDTO(botId);
-}
-
-/** 今天已经到了的最近一个钟点（北京时间），格式「2026-12-02 08:00」；今天一个都还没到是 null */
-function currentSlot(times: string[], t = now()) {
-  const bj = new Date(t + 8 * 3600_000);
-  const hhmm = bj.toISOString().slice(11, 16);
-  const past = times.filter((x) => x <= hhmm).sort();
-  return past.length ? `${dayOf(t)} ${past[past.length - 1]}` : null;
-}
-
-async function runJob(j: JobRow, requester?: SessionUser) {
-  const checkJob = () => {
-    const bot = requireActiveBot(j.bot_id);
-    if (requester && requester.id !== bot.owner_id &&
-        !get("SELECT 1 FROM users WHERE id = $id AND role = 'admin'", { id: requester.id })) {
-      throw new HttpError(404, '没有这个机器人');
-    }
-    if (!get(
-      `SELECT 1 FROM bot_jobs WHERE id = $id AND bot_id = $bot AND board_id = $board AND created_at = $created
-       AND ($manual OR enabled = 1)`,
-      { id: j.id, bot: j.bot_id, board: j.board_id, created: j.created_at, manual: !!requester },
-    )) throw new HttpError(404, '这个任务已变更或删除');
-  };
-  checkJob();
-  assertBotMayPost(j.bot_id, j.board_id);
-  const got = await fetchFromApi(j.source_url, j.image_path, j.text_path, j.caption.includes('{text}'));
-  checkJob();
-  assertBotMayPost(j.bot_id, j.board_id);
-  const images = got.image ? [storeSiteUpload(j.bot_id, got.image.buffer, got.image.ext)] : [];
-  const content = (j.caption.includes('{text}') ? j.caption.replaceAll('{text}', got.text) : [j.caption, got.text].filter(Boolean).join('\n')).trim();
-  return createBotPost(j.bot_id, j.board_id, content, images, checkJob);
-}
-
-export async function runJobNow(user: SessionUser, botId: number, jobId: number) {
-  assertBotServiceOpen();
-  ownedBot(user, botId);
-  const j = get<JobRow>('SELECT * FROM bot_jobs WHERE id = $id AND bot_id = $b', { id: jobId, b: botId });
-  if (!j) throw new HttpError(404, '没有这个任务');
-  try {
-    const postId = await runJob(j, user);
-    assertBotServiceOpen();
-    run("UPDATE bot_jobs SET last_run_at = $t, last_error = '', last_post_id = $p WHERE id = $id", { t: now(), p: postId, id: j.id });
-    return { postId, bot: botDTO(botId) };
-  } catch (e) {
-    assertBotServiceOpen();
-    const msg = (e as Error).message.slice(0, 300);
-    run('UPDATE bot_jobs SET last_run_at = $t, last_error = $e WHERE id = $id', { t: now(), e: msg, id: j.id });
-    throw new HttpError(400, msg);
-  }
-}
-
-let ticking = false;
-async function tickJobs() {
-  if (ticking || publicMaintenance()) return;
-  ticking = true;
-  try {
-    const jobs = all<{ id: number }>(
-      `SELECT j.id FROM bot_jobs j JOIN bots b ON b.user_id = j.bot_id WHERE j.enabled = 1 AND b.disabled = 0`,
-    );
-    for (const { id } of jobs) {
-      if (publicMaintenance()) return;
-      const j = get<JobRow>(
-        `SELECT j.* FROM bot_jobs j JOIN bots b ON b.user_id = j.bot_id WHERE j.id = $id AND j.enabled = 1 AND b.disabled = 0`,
-        { id },
-      );
-      if (!j) continue;
-      const slot = currentSlot(JSON.parse(j.times));
-      if (!slot || slot <= j.last_slot) continue;
-      // 先占住这个钟点，出错也不重试（下一个钟点再来），免得接口挂了一直刷
-      run('UPDATE bot_jobs SET last_slot = $s WHERE id = $id', { s: slot, id: j.id });
-      // 服务器停了很久：错过超过 2 小时的就不补了
-      const slotTime = Date.parse(`${slot.replace(' ', 'T')}:00+08:00`);
-      if (now() - slotTime > 2 * 3600_000) continue;
-      try {
-        const postId = await runJob(j);
-        if (publicMaintenance()) return;
-        run("UPDATE bot_jobs SET last_run_at = $t, last_error = '', last_post_id = $p WHERE id = $id", { t: now(), p: postId, id: j.id });
-      } catch (e) {
-        if (publicMaintenance()) return;
-        run('UPDATE bot_jobs SET last_run_at = $t, last_error = $e WHERE id = $id', { t: now(), e: (e as Error).message.slice(0, 300), id: j.id });
-      }
-    }
-  } finally {
-    ticking = false;
-  }
-}
-
 export function startBots() {
-  setInterval(() => void tickJobs(), 60_000).unref();
-  setTimeout(() => void tickJobs(), 15_000).unref();
   // 重启前没推完的 webhook
   for (const r of all<{ user_id: number }>("SELECT user_id FROM bots WHERE webhook_url <> '' AND disabled = 0")) void flushWebhook(r.user_id);
 }
@@ -963,7 +865,7 @@ async function apiCall(botId: number, tokenHash: string, method: string, req: Fa
   switch (method) {
     case 'getme': {
       const u = get<{ username: string; display_name: string }>('SELECT username, display_name FROM users WHERE id = $id', { id: botId })!;
-      return { id: botId, is_bot: true, username: u.username, first_name: u.display_name, can_post_to_boards: postableBoards(b.owner_id).map((x) => x.slug) };
+      return { id: botId, is_bot: true, username: u.username, first_name: u.display_name, can_post_to_boards: botBoards(botId).map((x) => x.slug) };
     }
     case 'getupdates': {
       const checkPolling = (bot: BotRow) => {
@@ -1098,7 +1000,9 @@ async function apiCall(botId: number, tokenHash: string, method: string, req: Fa
       return parseCommands(b.commands);
     case 'sendpost': {
       // 校墙自己的：发一条帖子到吧里（主人是吧主或吧务的吧），照常审核
-      const board = boardFor(b.owner_id, str(p.board, 64, 'board', true));
+      const slug = str(p.board, 64, 'board', true);
+      const board = botBoards(botId).find((x) => x.slug === slug);
+      if (!board) throw new ApiError(403, 'Forbidden: 机器人不在这个吧里，请吧主或吧务在「吧务团队」里把它加进去');
       const text = str(p.text, 5000, 'text');
       const urls = (Array.isArray(p.photos) ? p.photos : p.photo ? [p.photo] : []).slice(0, 4).map((x) => String(x));
       rateCheck(`post${botId}`, 6);
@@ -1115,6 +1019,15 @@ async function apiCall(botId: number, tokenHash: string, method: string, req: Fa
       const postId = await createBotPost(botId, board.id, text, images, checkBot);
       return { post_id: postId, board: board.slug };
     }
+    case 'getmyboards':
+      return botBoards(botId).map((x) => ({ board: x.slug, name: x.name }));
+    case 'leaveboard': {
+      const slug = str(p.board, 64, 'board', true);
+      const board = botBoards(botId).find((x) => x.slug === slug);
+      if (!board) throw new ApiError(400, 'Bad Request: 机器人不在这个吧里');
+      removeBotFromBoard(board.id, botId);
+      return true;
+    }
     default:
       throw new ApiError(404, `Not Found: 没有 ${method} 这个方法`);
   }
@@ -1129,6 +1042,7 @@ export function registerBotApi(app: FastifyInstance) {
     const tokenHash = hashToken(m[1]);
     try {
       const bot = requireActiveBot(Number(id), tokenHash);
+      if (bot.kind !== 'dev') throw new ApiError(403, 'Forbidden: 只有开发者机器人能用接口');
       const result = await apiCall(bot.user_id, tokenHash, m[2], req, reply);
       if (reply.raw.destroyed) return;
       return reply.send({ ok: true, result });
@@ -1148,7 +1062,7 @@ export function registerBotApi(app: FastifyInstance) {
 export function adminBotList() {
   return all<{ user_id: number }>('SELECT user_id FROM bots ORDER BY created_at DESC LIMIT 300').map((r) => {
     const d = botDTO(r.user_id);
-    return { ...d, replies: undefined, jobs: d.jobs.length };
+    return { ...d, token: undefined, persona: undefined, welcome: undefined };
   });
 }
 

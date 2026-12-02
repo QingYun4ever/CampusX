@@ -362,6 +362,8 @@ export interface Board extends BoardRef {
 export interface BoardDetail extends Board {
   owner: User | null;
   mods: User[];
+  /** 拉进吧的机器人；botOwner 是主人的用户名 */
+  bots: (User & { botOwner: string | null })[];
   viewerCount: number;
   /** 包括回复和未公开的帖子，仅删除人可见 */
   deletePostCount: number | null;
@@ -902,54 +904,93 @@ export interface ProStatus {
   price: number;
   days: number;
   enabled: boolean;
-  perks: { checkinMultiplier: number; likedDailyCap: number; freeMakeupDays: number; bots: number };
+  perks: { checkinMultiplier: number; likedDailyCap: number; freeMakeupDays: number; chatBots: number; devBots: number };
   style: { nameColor: string; nameFont: string; proTitle: string };
   options: { decorations: string[]; nameColors: string[]; nameFonts: string[]; titleMax: number };
 }
 
 /* ---------- 机器人 ---------- */
+export type BotKind = 'chat' | 'dev' | 'pixiv';
 export interface BotCommand { command: string; description: string }
-export interface BotRule { trigger: string; text: string; imageUrl: string; imagePath: string; textPath: string }
-export interface BotReplies {
-  welcome: string;
-  keyboard: boolean;
-  rules: BotRule[];
-  ai: { enabled: boolean; persona: string };
-  fallback: string;
-}
-export interface BotJob {
-  id: number;
-  board: { slug: string; name: string } | null;
-  times: string[];
-  sourceUrl: string;
-  imagePath: string;
-  textPath: string;
-  caption: string;
-  enabled: boolean;
-  lastRunAt: number | null;
-  lastError: string;
-  lastPostId: number | null;
-}
 export interface Bot {
   id: number;
+  kind: BotKind;
   username: string;
   displayName: string;
   bio: string;
   avatar: string | null;
   disabled: boolean;
   owner: { username: string; displayName: string } | null;
+  welcome: string;
+  persona: string;
+  /** 聊天机器人今天回了几句 / 最多几句 */
+  chatUsage: { used: number; limit: number } | null;
   commands: BotCommand[];
-  replies: BotReplies;
+  /** 开发者机器人的令牌；空字符串是以前建的，要重置才看得到 */
+  token: string | null;
   webhook: { url: string; error: string };
   pendingUpdates: number;
   lastApiAt: number | null;
   createdAt: number;
   chats: number;
-  jobs: BotJob[];
+  boards: { slug: string; name: string }[];
 }
-export interface BotQuota { used: number; max: number; proMax: number; minDays: number; readyAt: number | null; enabled: boolean }
+export interface BotQuota {
+  chat: { used: number; max: number };
+  dev: { used: number; max: number };
+  pixiv: { used: number; max: number } | null;
+  pro: boolean;
+  proChat: number;
+  proDev: number;
+  chatDaily: number;
+  chatDailyPro: number;
+  minDays: number;
+  readyAt: number | null;
+  enabled: boolean;
+}
+export interface PixivConfig {
+  boardSlug: string;
+  auto: boolean;
+  time: string;
+  count: number;
+  mode: string;
+  includeManga: boolean;
+  skipAi: boolean;
+  maxSanity: number;
+  rankUrl: string;
+  imageHost: string;
+  quality: 'regular' | 'small';
+  caption: string;
+  keepDays: number;
+}
+export interface PixivItem {
+  id: number;
+  illustId: number;
+  rank: number;
+  mode: string;
+  title: string;
+  author: string;
+  authorId: number;
+  tags: string[];
+  pages: number;
+  width: number;
+  height: number;
+  image: string;
+  status: 'pending' | 'posted' | 'rejected' | 'expired';
+  postId: number | null;
+  createdAt: number;
+}
+export interface PixivPanel {
+  config: PixivConfig;
+  state: { lastRunAt: number | null; lastAdded: number; lastError: string; running: boolean };
+  counts: Partial<Record<PixivItem['status'], number>>;
+  modes: { value: string; label: string }[];
+  boards: { slug: string; name: string }[];
+  items: PixivItem[];
+}
 export interface BotInfo {
   id: number;
+  kind: BotKind;
   commands: BotCommand[];
   disabled: boolean;
   owner: { username: string; displayName: string } | null;

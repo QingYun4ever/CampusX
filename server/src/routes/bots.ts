@@ -1,10 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  adminBotList, botDTO, botInfo, botSiteSchema, createBot, createBotSchema, deleteBot, deleteJob, fetchFromApi, getBotSiteConfig, myBots,
-  ownedBot, patchBot, patchBotSchema, postableBoards, resetToken, runJobNow, saveBotSiteConfig, saveJob, setBotDisabled,
+  adminBotList, botDTO, botInfo, botSiteSchema, createBot, createBotSchema, deleteBot, getBotSiteConfig, leaveBoard, myBots,
+  ownedBot, patchBot, patchBotSchema, resetToken, saveBotSiteConfig, setBotDisabled,
 } from '../bots.ts';
-import { checkUrl, FetchError } from '../safe-fetch.ts';
+import { fetchNow, pixivPanel, postItems, rejectItems, savePixivConfig } from '../pixiv.ts';
 import { HttpError, me, parse } from '../util.ts';
 
 const idOf = (req: FastifyRequest, key = 'id') => Number((req.params as Record<string, string>)[key]);
@@ -35,15 +35,7 @@ export async function botRoutes(app: FastifyInstance) {
     return botDTO(idOf(req));
   });
 
-  app.patch('/bots/:id', async (req) => {
-    const user = me(req);
-    try {
-      return patchBot(user, idOf(req), parse(patchBotSchema, req.body));
-    } catch (e) {
-      if (e instanceof FetchError) throw new HttpError(400, `取图地址：${e.message}`);
-      throw e;
-    }
-  });
+  app.patch('/bots/:id', async (req) => patchBot(me(req), idOf(req), parse(patchBotSchema, req.body)));
 
   app.post('/bots/:id/token', { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }, async (req) => {
     return { token: resetToken(me(req), idOf(req)) };
@@ -54,43 +46,21 @@ export async function botRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.get('/bots/:id/boards', async (req) => {
-    const b = ownedBot(me(req), idOf(req));
-    return postableBoards(b.owner_id).map((x) => ({ slug: x.slug, name: x.name }));
+  /** 主人把机器人移出某个吧 */
+  app.delete('/bots/:id/boards/:slug', async (req) => leaveBoard(me(req), idOf(req), (req.params as { slug: string }).slug));
+
+  /* ---------- Pixiv 日榜机器人（管理员） ---------- */
+  app.get('/bots/:id/pixiv', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return pixivPanel(me(req), idOf(req), String((req.query as { status?: string }).status ?? 'pending'));
   });
-
-  const wrapFetch = async <T>(fn: () => T | Promise<T>) => {
-    try {
-      return await fn();
-    } catch (e) {
-      if (e instanceof FetchError) throw new HttpError(400, e.message);
-      throw e;
-    }
-  };
-
-  app.post('/bots/:id/jobs', async (req) => wrapFetch(() => saveJob(me(req), idOf(req), null, req.body)));
-  app.put('/bots/:id/jobs/:job', async (req) => wrapFetch(() => saveJob(me(req), idOf(req), idOf(req, 'job'), req.body)));
-  app.delete('/bots/:id/jobs/:job', async (req) => deleteJob(me(req), idOf(req), idOf(req, 'job')));
-  app.post('/bots/:id/jobs/:job/run', { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }, async (req) =>
-    runJobNow(me(req), idOf(req), idOf(req, 'job')));
-
-  /** 试一下取图地址：返回取到的图片地址、文字，不发帖 */
-  app.post('/bots/:id/test-source', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
-    ownedBot(me(req), idOf(req));
-    const body = parse(z.object({ url: z.string().trim().min(1).max(500), imagePath: z.string().max(100).default(''), textPath: z.string().max(100).default('') }), req.body);
-    return wrapFetch(async () => {
-      checkUrl(body.url);
-      const got = await fetchFromApi(body.url, body.imagePath, body.textPath, true);
-      return {
-        imageUrl: got.imageUrl,
-        imageBytes: got.image?.buffer.length ?? 0,
-        imageType: got.image?.ext ?? null,
-        // 让主人在面板里看一眼取到的图
-        preview: got.image && got.image.buffer.length < 3 * 1024 * 1024 ? `data:image/${got.image.ext === 'jpg' ? 'jpeg' : got.image.ext};base64,${got.image.buffer.toString('base64')}` : null,
-        text: got.text,
-      };
-    });
+  app.put('/bots/:id/pixiv/config', async (req) => savePixivConfig(me(req), idOf(req), req.body));
+  app.post('/bots/:id/pixiv/fetch', { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } }, async (req) => fetchNow(me(req), idOf(req)));
+  app.post('/bots/:id/pixiv/reject', async (req) => {
+    const { ids } = parse(z.object({ ids: z.array(z.number().int()).min(1).max(200) }), req.body);
+    return rejectItems(me(req), idOf(req), ids);
   });
+  app.post('/bots/:id/pixiv/post', { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } }, async (req) => postItems(me(req), idOf(req), req.body));
 
   /* ---------- 管理后台 ---------- */
   app.get('/admin/bots', async (req) => {

@@ -293,6 +293,12 @@ registerMediaSource(() => {
   return out;
 });
 
+/** 刚存好的图马上排队传到对象存储（不用等第一个人来看）；没配对象存储时什么也不做 */
+export function queueRemoteUpload(url: string) {
+  const name = url.startsWith(prefix) ? url.slice(prefix.length) : '';
+  if (imageName.test(name)) remoteFor(remoteKey(name, null), path.join(uploadsDir, name));
+}
+
 /** 站点图片按随机文件名公开访问（和私信图片不同）；只发送已登记的文件 */
 function registeredSize(name: string) {
   const row = get<{ size: number }>('SELECT size FROM site_uploads WHERE name = $name', { name });
@@ -385,6 +391,7 @@ function collectExpiredUploads() {
              AND NOT EXISTS (SELECT 1 FROM chat_groups WHERE avatar = '/uploads/' || su.name)
              AND NOT EXISTS (SELECT 1 FROM custom_emojis WHERE file = su.name AND (removed = 0 OR sent = 1))
              AND NOT EXISTS (SELECT 1 FROM emoji_pack_items WHERE file = su.name AND (removed = 0 OR sent = 1))
+             AND NOT EXISTS (SELECT 1 FROM pixiv_items WHERE image = '/uploads/' || su.name AND status = 'pending')
            ORDER BY su.name LIMIT $limit`,
           { cursor, cutoff, t, limit: gcBatchSize },
         );

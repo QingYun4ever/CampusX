@@ -8,6 +8,7 @@ import { consumeDraftUploads, siteUploadUrl } from '../site-uploads.ts';
 import { HttpError, me, parse } from '../util.ts';
 import { checkin, dayOf, DEFAULT_TITLES, LEVEL_EXP, levelInfo, MAX_LEVEL, myLevel, parseTitles, rankOf, ranking, titleOf } from '../levels.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
+import { addBotToBoard, removeBotFromBoard } from '../bots.ts';
 import { balanceOf, checkinIntentSchema, CRYSTAL, crystalCheckin, spend } from '../crystals.ts';
 
 const PAGE = 20;
@@ -58,10 +59,17 @@ function boardDetail(r: Row, user: SessionUser) {
     { b: base.id },
   ).map(userPublic);
   const myRole = boardRole(base.id, user);
+  // 拉进吧的机器人（能在吧里发帖）；ownerUsername 给前端判断「是不是我的机器人」
+  const bots = all(
+    `SELECT ${USER_COLS}, o.username AS bot_owner_username FROM board_bots x JOIN users u ON u.id = x.bot_id
+     LEFT JOIN users o ON o.id = u.bot_owner_id WHERE x.board_id = $b ORDER BY x.created_at`,
+    { b: base.id },
+  ).map((r) => ({ ...userPublic(r), botOwner: (r.bot_owner_username as string | null) ?? null }));
   return {
     ...base,
     owner: userRow(base.ownerId),
     mods,
+    bots,
     announcement: (r.announcement as string)
       ? { text: r.announcement as string, updatedAt: r.announcement_at as number, by: userRow(r.announcement_by as number | null) }
       : null,
@@ -278,6 +286,28 @@ export async function boardRoutes(app: FastifyInstance) {
     const uid = findUser((req.params as { username: string }).username);
     if (uid !== user.id) requireOwner(b.id, user);
     run('DELETE FROM board_mods WHERE board_id = $b AND user_id = $u', { b: b.id, u: uid });
+    return detail(b.slug, user);
+  });
+
+  /* ---------- 吧里的机器人 ---------- */
+  /** 吧主、吧务把开发者机器人或 Pixiv 机器人拉进吧，它才能在这里发帖 */
+  app.post('/boards/:slug/bots', async (req) => {
+    const user = me(req);
+    const b = findBoard(slugOf(req), user.id);
+    requireManager(b.id, user);
+    addBotToBoard(b.id, parse(nameSchema, req.body).username, user.id);
+    return detail(b.slug, user);
+  });
+  app.delete('/boards/:slug/bots/:username', async (req) => {
+    const user = me(req);
+    const b = findBoard(slugOf(req), user.id);
+    const bot = get<{ id: number; bot_owner_id: number | null }>(
+      "SELECT id, bot_owner_id FROM users WHERE username = $u AND role = 'bot'", { u: (req.params as { username: string }).username },
+    );
+    if (!bot) throw new HttpError(404, '没有这个机器人');
+    // 机器人的主人也可以把它撤出来
+    if (bot.bot_owner_id !== user.id) requireManager(b.id, user);
+    removeBotFromBoard(b.id, bot.id);
     return detail(b.slug, user);
   });
 

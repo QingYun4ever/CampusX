@@ -103,7 +103,7 @@ export function resolveTarget(id: number, meId: number) {
   return p;
 }
 
-async function writePost(user: { id: number; role: string }, raw: unknown, botBoard?: { id: number; authorize: () => void }) {
+async function writePost(user: { id: number; role: string }, raw: unknown, botBoard?: { id: number; authorize: () => void; reviewed?: boolean }) {
   const body = parse(createSchema, raw);
   const content = body.content.trim();
   if (body.parentId && body.quoteOfId) throw new HttpError(400, '引用和回复不能同时使用');
@@ -128,7 +128,7 @@ async function writePost(user: { id: number; role: string }, raw: unknown, botBo
   }
 
   // 开启审核时先审再发：通过才公开；不通过就不发布，并警告作者。审核接口太慢或出错时先存为 pending 交给后台
-  const moderation = getConfig();
+  const moderation = botBoard?.reviewed ? { ...getConfig(), enabled: false } : getConfig();
   const imageLimit = moderation.enabled && moderation.reviewImages ? MAX_REVIEW_IMAGE_BYTES : undefined;
   let status: 'ok' | 'pending' | 'rejected' = 'ok';
   let verdict: ReviewResult | null = null;
@@ -190,22 +190,23 @@ async function writePost(user: { id: number; role: string }, raw: unknown, botBo
 }
 
 /** 机器人继续以自己名义发帖，只继承它当前主人对目标吧的管理权限。 */
+/** 机器人要被吧主 / 吧务拉进这个吧（board_bots）才能发帖；停用了不能发 */
 export function assertBotMayPost(botId: number, boardId: number) {
-  const owner = get<{ id: number; role: string }>(
-    `SELECT u.id, u.role FROM bots b JOIN users u ON u.id = b.owner_id
-     JOIN boards target ON target.id = $board WHERE b.user_id = $bot AND b.disabled = 0`,
+  if (!get(
+    `SELECT 1 FROM bots b JOIN board_bots x ON x.bot_id = b.user_id AND x.board_id = $board
+     WHERE b.user_id = $bot AND b.disabled = 0`,
     { board: boardId, bot: botId },
-  );
-  if (!owner || !boardRole(boardId, owner)) throw new HttpError(403, '只能发到主人管理的吧');
+  )) throw new HttpError(403, '机器人不在这个吧里，请吧主或吧务把它加进去');
 }
 
-export function createBotPost(botId: number, boardId: number, content: string, images: string[], checkBot: () => void) {
+/** reviewed：管理员已经人工看过（Pixiv 日榜机器人），不再交给 AI 审核 */
+export function createBotPost(botId: number, boardId: number, content: string, images: string[], checkBot: () => void, reviewed = false) {
   const authorize = () => {
     checkBot();
     assertBotMayPost(botId, boardId);
   };
   authorize();
-  return writePost({ id: botId, role: 'bot' }, { content, images }, { id: boardId, authorize });
+  return writePost({ id: botId, role: 'bot' }, { content, images }, { id: boardId, authorize, reviewed });
 }
 
 export async function createPost(user: SessionUser, raw: unknown) {

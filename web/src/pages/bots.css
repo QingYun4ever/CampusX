@@ -36,15 +36,6 @@
 .bot-form > .btn-primary {
   align-self: flex-start;
 }
-.bot-token-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding-bottom: 8px;
-}
-.bot-token-modal p {
-  margin: 0;
-}
 .bot-token,
 .bot-code {
   display: block;
@@ -102,119 +93,11 @@
   align-items: center;
   gap: 10px;
 }
-.bot-cmd {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.bot-slash {
-  font-weight: 800;
-  color: var(--text-2);
-}
-.bot-input {
-  min-width: 0;
-  height: 38px;
-  padding: 0 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: 15px;
-}
-.bot-input.mono {
-  width: 110px;
-  flex: none;
-}
-.bot-input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
 .bot-toggle {
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 15px;
-}
-.bot-rule {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.bot-rule-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 12px;
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-}
-.bot-rule-head code {
-  flex: none;
-  font-weight: 700;
-}
-.bot-rule-head .grow {
-  min-width: 0;
-}
-.bot-rule-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 0 12px 12px;
-}
-.bot-rule-body > .btn {
-  align-self: flex-start;
-}
-.bot-source {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.bot-source > .btn,
-.bot-source > .btn-text {
-  align-self: flex-start;
-}
-.bot-source-paths {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.bot-test {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 10px;
-  border-radius: 12px;
-  border: 1px dashed var(--line-strong);
-}
-.bot-test img {
-  width: 96px;
-  height: 96px;
-  object-fit: cover;
-  border-radius: 8px;
-  flex: none;
-}
-.bot-job {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-}
-.bot-job .grow {
-  min-width: 0;
-}
-.bot-job-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: none;
 }
 .bot-err {
   color: #f4212e;
@@ -225,7 +108,8 @@
   gap: 4px;
 }
 .bot-select select,
-.bot-time input {
+.bot-select input,
+.pixiv-time {
   height: 40px;
   padding: 0 10px;
   border: 1px solid var(--line-strong);
@@ -234,32 +118,11 @@
   color: var(--text);
   font: inherit;
 }
-.bot-times {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-  align-items: center;
-}
-.bot-time {
-  display: inline-flex;
-  align-items: center;
-}
 .bot-dev-state {
   display: flex;
   flex-direction: column;
   gap: 2px;
   word-break: break-all;
-}
-.bot-docs summary {
-  cursor: pointer;
-  font-weight: 700;
-  font-size: 14px;
-}
-.bot-docs ul {
-  padding-left: 20px;
-  font-size: 14px;
-  line-height: 1.7;
 }
 .bot-pre {
   overflow-x: auto;
@@ -269,17 +132,314 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.pro-label {
+
+.bot-dev-state .mono {
+  letter-spacing: 0;
+}
+
+/* ---------- 三种机器人 ---------- */
+.bot-kinds {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.bot-kind {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+}
+.bot-kind + .bot-kind {
+  border-top: 1px solid var(--line);
+}
+.bot-kind .grow {
+  min-width: 0;
+}
+.bot-kind-ico {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: #fff;
+  background: var(--accent);
+}
+.bot-kind-ico.dev {
+  background: #0f766e;
+}
+.bot-kind-ico.pixiv {
+  background: #0096fa;
+}
+.bot-kind-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.bot-kind-block {
+  flex: none;
+  max-width: 96px;
+  text-align: right;
+}
+.bots-h {
+  margin: 22px 0 10px;
+  font-size: 16px;
+  font-weight: 800;
+}
+.bot-tag {
+  margin-right: 6px;
+}
+.bot-docs-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: inherit;
+  text-decoration: none;
+}
+.bot-docs-link:hover {
+  background: var(--hover);
+}
+.bot-docs-link .grow {
+  display: flex;
+  flex-direction: column;
+}
+.bot-token-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.bot-token-row .bot-token {
+  flex: 1;
+  min-width: 0;
+}
+.bot-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bot-usage-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bot-usage-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+/* ---------- Pixiv 日榜 ---------- */
+.pixiv-state {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pixiv-settings > summary,
+.pixiv-adv > summary {
+  cursor: pointer;
   font-weight: 700;
+  font-size: 15px;
+  padding: 4px 0;
+}
+.pixiv-settings[open] > summary {
+  margin-bottom: 6px;
+}
+.pixiv-adv {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.pixiv-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.pixiv-time {
+  width: 104px;
+}
+.pixiv-empty {
+  padding: 24px 0;
+  text-align: center;
+}
+.pixiv-grid {
+  columns: 3 180px;
+  column-gap: 10px;
+}
+.pixiv-card {
+  break-inside: avoid;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.pixiv-card.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.pixiv-img {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--line);
+  cursor: pointer;
+}
+.pixiv-img:disabled {
+  cursor: default;
+}
+.pixiv-img img {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: cover;
+}
+.pixiv-rank,
+.pixiv-pages {
+  position: absolute;
+  top: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.pixiv-rank {
+  left: 6px;
+}
+.pixiv-pages {
+  left: 6px;
+  top: auto;
+  bottom: 6px;
+  font-weight: 500;
+}
+.pixiv-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: rgba(0, 0, 0, 0.3);
+  color: #fff;
+}
+.pixiv-card.picked .pixiv-check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.pixiv-meta {
+  padding: 8px 10px;
   font-size: 14px;
 }
-@media (max-width: 420px) {
-  .bot-source-paths {
-    grid-template-columns: 1fr;
+.pixiv-links {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.pixiv-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.pixiv-bar {
+  position: sticky;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: var(--bg);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+  /* 盖住右下角的发帖按钮 */
+  z-index: 60;
+}
+.pixiv-bar-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.pixiv-bar-top b {
+  flex: 1;
+}
+@media (max-width: 700px) {
+  .pixiv-bar {
+    bottom: calc(61px + var(--safe-bottom));
+  }
+}
+@media (max-width: 520px) {
+  .pixiv-grid {
+    columns: 2;
   }
 }
 
-.bot-input.mono,
-.bot-dev-state .mono {
-  letter-spacing: 0;
+/* ---------- 开发文档 ---------- */
+.bot-doc {
+  font-size: 15px;
+  line-height: 1.7;
+}
+.bot-doc h2 {
+  margin: 26px 0 8px;
+  font-size: 18px;
+  font-weight: 800;
+}
+.bot-doc p {
+  margin: 8px 0;
+}
+.bot-doc ol,
+.bot-doc ul {
+  padding-left: 22px;
+  margin: 8px 0;
+}
+.bot-doc code {
+  font-size: 13px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  word-break: break-all;
+}
+.bot-doc pre code,
+.bot-doc .bot-pre {
+  white-space: pre;
+}
+.bot-doc-table {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.bot-doc-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 34%) 1fr;
+  gap: 12px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.bot-doc-row + .bot-doc-row {
+  border-top: 1px solid var(--line);
+}
+.bot-doc-row > code {
+  align-self: start;
+  background: none;
+  padding: 0;
+  font-weight: 700;
+}
+@media (max-width: 520px) {
+  .bot-doc-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }

@@ -37,6 +37,7 @@ import { backupRoutes } from './routes/backup.ts';
 import { startBackups } from './backup.ts';
 import { botRoutes } from './routes/bots.ts';
 import { registerBotApi, startBots } from './bots.ts';
+import { startPixiv } from './pixiv.ts';
 import { sweepExpiredPro } from './pro.ts';
 
 declare module 'fastify' {
@@ -157,6 +158,7 @@ startSiteUploads();
 startObjectStore();
 startBackups();
 startBots();
+startPixiv();
 sweepExpiredPro();
 setInterval(() => {
   try {

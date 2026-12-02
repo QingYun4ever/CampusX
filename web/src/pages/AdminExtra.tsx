@@ -574,10 +574,12 @@ export function ProAdminPage({ head }: { head: Head }) {
 /* ---------------- 机器人 ---------------- */
 
 interface BotsAdmin {
-  config: { enabled: boolean; aiEnabled: boolean; aiDailyPerUser: number; aiDailyPerBot: number };
+  config: { enabled: boolean; aiEnabled: boolean; aiDailyPerUser: number; chatDailyFree: number; chatDailyPro: number };
   bots: {
     id: number; username: string; displayName: string; avatar: string | null; disabled: boolean;
-    owner: { username: string; displayName: string } | null; chats: number; jobs: number; lastApiAt: number | null; createdAt: number;
+    kind: 'chat' | 'dev' | 'pixiv'; boards: { slug: string; name: string }[];
+    owner: { username: string; displayName: string } | null; chats: number; lastApiAt: number | null; createdAt: number;
+    chatUsage: { used: number; limit: number } | null;
     webhook: { url: string; error: string };
   }[];
 }
@@ -622,15 +624,15 @@ export function BotsAdminPage({ head }: { head: Head }) {
         <div className="admin-card setting-row">
           <div>
             <div className="name">允许创建机器人</div>
-            <div className="muted small">注册满 3 天才能建；普通账号 1 个，Pro 3 个。关掉后已有的机器人照常工作</div>
+            <div className="muted small">注册满 3 天才能建。聊天机器人普通账号 1 个、Pro 2 个；开发者机器人只有 Pro 能建，1 个。关掉后已有的照常工作</div>
           </div>
           <Switch on={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label="允许创建机器人" />
         </div>
         <div className="admin-card">
           <div className="setting-row">
             <div>
-              <div className="name">机器人 AI 聊天</div>
-              <div className="muted small">机器人主人可以开 AI 聊天，用的是「内容审核」里配置的模型和密钥，会消耗你的额度</div>
+              <div className="name">聊天机器人用 AI 回复</div>
+              <div className="muted small">用的是「内容审核」里配置的模型和密钥，会消耗你的额度。关掉后聊天机器人只回一句「暂时不能聊」</div>
             </div>
             <Switch on={f.aiEnabled} onChange={(v) => setF({ ...f, aiEnabled: v })} label="机器人 AI 聊天" />
           </div>
@@ -640,11 +642,25 @@ export function BotsAdminPage({ head }: { head: Head }) {
               <input type="number" min={1} max={500} value={f.aiDailyPerUser} onChange={(e) => setF({ ...f, aiDailyPerUser: Number(e.target.value) || 1 })} />
             </label>
             <label className="backup-num">
-              <span className="muted small">每个机器人每天最多几句</span>
-              <input type="number" min={1} max={10000} value={f.aiDailyPerBot} onChange={(e) => setF({ ...f, aiDailyPerBot: Number(e.target.value) || 1 })} />
+              <span className="muted small">每个机器人每天最多回几句（普通）</span>
+              <input type="number" min={1} max={10000} value={f.chatDailyFree} onChange={(e) => setF({ ...f, chatDailyFree: Number(e.target.value) || 1 })} />
+            </label>
+            <label className="backup-num">
+              <span className="muted small">主人是 Pro 时</span>
+              <input type="number" min={1} max={10000} value={f.chatDailyPro} onChange={(e) => setF({ ...f, chatDailyPro: Number(e.target.value) || 1 })} />
             </label>
           </div>
           <div><button className="btn btn-primary sm" disabled={!changed || busy} onClick={save}>保存</button></div>
+        </div>
+        <div className="admin-card setting-row">
+          <div>
+            <div className="name">Pixiv 日榜机器人</div>
+            <div className="muted small">每天取 Pixiv 排行榜的图，你审过后发到指定的吧。设置和审图都在机器人自己的页面里</div>
+          </div>
+          {(() => {
+            const px = q.data.bots.find((b) => b.kind === 'pixiv');
+            return <Link className="btn btn-outline sm" to={px ? `/bots/${px.id}` : '/bots'}>{px ? '去审图' : '去创建'}</Link>;
+          })()}
         </div>
         <div className="admin-card">
           <div className="name">所有机器人（{q.data.bots.length}）</div>
@@ -659,7 +675,9 @@ export function BotsAdminPage({ head }: { head: Head }) {
                     <Link to={`/u/${b.username}`}><b>{b.displayName}</b></Link> <span className="muted">@{b.username}</span>
                     {b.disabled && <span className="tag">已停用</span>}
                     <div className="muted small">
-                      主人 {b.owner ? <Link to={`/u/${b.owner.username}`}>@{b.owner.username}</Link> : '—'} · {b.chats} 人私聊过 · 定时任务 {b.jobs}
+                      {{ chat: '聊天', dev: '开发者', pixiv: 'Pixiv' }[b.kind]} · 主人 {b.owner ? <Link to={`/u/${b.owner.username}`}>@{b.owner.username}</Link> : '—'} · {b.chats} 人私聊过
+                      {b.chatUsage ? ` · 今天 ${b.chatUsage.used}/${b.chatUsage.limit} 句` : ''}
+                      {b.boards.length ? ` · 在 ${b.boards.length} 个吧` : ''}
                       {b.webhook.url ? ' · Webhook' : ''}
                       {b.lastApiAt ? ` · 接口 ${timeAgo(b.lastApiAt)}` : ''}
                     </div>

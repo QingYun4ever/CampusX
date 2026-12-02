@@ -55,7 +55,7 @@ export function ProPage() {
     { icon: CalendarCheck, title: `签到收益 ×${p.perks.checkinMultiplier}`, text: '和活动的签到翻倍叠加' },
     { icon: Heart, title: `被赞每天最多 ${p.perks.likedDailyCap} 颗`, text: '普通账号是 20 颗' },
     { icon: Undo2, title: `每 ${p.perks.freeMakeupDays} 天一次免费补签`, text: '断签一天，保住连签天数' },
-    { icon: Bot, title: `最多建 ${p.perks.bots} 个机器人`, text: '普通账号 1 个' },
+    { icon: Bot, title: `${p.perks.chatBots} 个聊天机器人 + ${p.perks.devBots} 个开发者机器人`, text: '聊天机器人每天能回的话更多；普通账号 1 个聊天机器人' },
   ];
 
   return (

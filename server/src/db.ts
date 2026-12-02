@@ -927,23 +927,6 @@ CREATE TABLE IF NOT EXISTS bot_updates (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_bot_updates ON bot_updates(bot_id, id);
-CREATE TABLE IF NOT EXISTS bot_jobs (
-  id          INTEGER PRIMARY KEY,
-  bot_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-  times       TEXT NOT NULL DEFAULT '[]',
-  source_url  TEXT NOT NULL,
-  image_path  TEXT NOT NULL DEFAULT '',
-  text_path   TEXT NOT NULL DEFAULT '',
-  caption     TEXT NOT NULL DEFAULT '',
-  enabled     INTEGER NOT NULL DEFAULT 1,
-  last_slot   TEXT NOT NULL DEFAULT '',
-  last_run_at INTEGER,
-  last_error  TEXT NOT NULL DEFAULT '',
-  last_post_id INTEGER,
-  created_at  INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_bot_jobs_bot ON bot_jobs(bot_id);
 `);
 // 机器人发的私信可以带按钮（Telegram 的 inline keyboard / reply keyboard），也能被机器人改
 addColumn('dm_messages', 'markup', 'TEXT');
@@ -973,4 +956,44 @@ CREATE TABLE IF NOT EXISTS bot_ai_usage (
   n       INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (bot_id, user_id, day)
 ) WITHOUT ROWID;
+`);
+// 机器人分三种：chat（聊天机器人，改提示词、只能私聊）、dev（开发者机器人，用接口）、pixiv（管理员的 Pixiv 日榜机器人）。
+// 以前建的都算 dev。token 存一份明文，主人可以随时查看（和 Telegram 的 BotFather 一样）；以前建的只有哈希，要重置才看得到
+addColumn('bots', 'kind', "TEXT NOT NULL DEFAULT 'dev'");
+addColumn('bots', 'token', "TEXT NOT NULL DEFAULT ''");
+addColumn('bots', 'config', "TEXT NOT NULL DEFAULT '{}'");
+db.exec(`
+-- 定时发帖改成了接口 sendPost 和 Pixiv 日榜机器人，这张表不要了
+DROP TABLE IF EXISTS bot_jobs;
+-- 吧主、吧务把机器人拉进吧，机器人才能在这个吧发帖
+CREATE TABLE IF NOT EXISTS board_bots (
+  board_id   INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  bot_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (board_id, bot_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_board_bots_bot ON board_bots(bot_id);
+-- Pixiv 日榜机器人取回来的图：pending 等管理员审，posted 发出去了，rejected / expired 不要了（图片交给清理任务）
+CREATE TABLE IF NOT EXISTS pixiv_items (
+  id         INTEGER PRIMARY KEY,
+  bot_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  illust_id  INTEGER NOT NULL,
+  rank       INTEGER NOT NULL,
+  mode       TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  author     TEXT NOT NULL,
+  author_id  INTEGER NOT NULL,
+  tags       TEXT NOT NULL DEFAULT '[]',
+  pages      INTEGER NOT NULL DEFAULT 1,
+  width      INTEGER NOT NULL DEFAULT 0,
+  height     INTEGER NOT NULL DEFAULT 0,
+  image      TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'pending',
+  post_id    INTEGER,
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  UNIQUE (bot_id, illust_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pixiv_items ON pixiv_items(bot_id, status, id);
 `);
