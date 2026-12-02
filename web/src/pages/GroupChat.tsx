@@ -866,7 +866,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
                 return (
                   <div
                     key={m.id}
-                    className={`bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''}`}
+                    className={`dm-bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''}`}
                     onContextMenu={(e) => openCtx(e, m)}
                   >
                     {theirs && first && sender && (

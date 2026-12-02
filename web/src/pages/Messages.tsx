@@ -576,7 +576,7 @@ function ChatView({ username }: { username: string }) {
                 return (
                   <div
                     key={m.id}
-                    className={`bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''}`}
+                    className={`dm-bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''}`}
                     onContextMenu={(e) => openCtx(e, m)}
                   >
                     {m.deleted ? (

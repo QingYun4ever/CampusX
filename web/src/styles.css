@@ -1860,7 +1860,7 @@ img.cemoji {
   height: 120px;
   max-width: 160px;
 }
-.bubble .content.emoji-only img.cemoji {
+.dm-bubble .content.emoji-only img.cemoji {
   height: 88px;
 }
 .content a,
@@ -5428,7 +5428,7 @@ img.emoji {
   font-weight: 600;
   color: var(--text);
 }
-.bubble {
+.dm-bubble {
   --r-b: 18px;
   position: relative;
   display: flow-root;
@@ -5440,29 +5440,29 @@ img.emoji {
   border-radius: 6px var(--r-b) var(--r-b) 6px;
   background: var(--bg-3);
   color: var(--text);
-  animation: bubble-in 0.28s var(--ease) backwards;
+  animation: dm-bubble-in 0.28s var(--ease) backwards;
 }
-.bubble.first {
+.dm-bubble.first {
   margin-top: 8px;
   border-top-left-radius: var(--r-b);
 }
-.bubble.last {
+.dm-bubble.last {
   border-bottom-left-radius: 4px;
 }
-.bubble.mine {
+.dm-bubble.mine {
   align-self: flex-end;
   background: var(--accent);
   color: var(--on-accent);
   border-radius: var(--r-b) 6px 6px var(--r-b);
   transform-origin: bottom right;
 }
-.bubble.mine.first {
+.dm-bubble.mine.first {
   border-top-right-radius: var(--r-b);
 }
-.bubble.mine.last {
+.dm-bubble.mine.last {
   border-bottom-right-radius: 4px;
 }
-.bubble.theirs {
+.dm-bubble.theirs {
   align-self: flex-start;
   transform-origin: bottom left;
 }
@@ -5486,22 +5486,22 @@ img.emoji {
   display: flex;
   flex-direction: column;
 }
-.bubble .content {
+.dm-bubble .content {
   display: inline;
 }
-.bubble.mine .content a {
+.dm-bubble.mine .content a {
   color: inherit;
   text-decoration: underline;
 }
-.bubble.pending {
+.dm-bubble.pending {
   opacity: 0.75;
 }
-.bubble.deleted {
+.dm-bubble.deleted {
   font-style: italic;
   color: var(--text-2);
   background: var(--bg-2);
 }
-.bubble.mine.deleted {
+.dm-bubble.mine.deleted {
   background: color-mix(in srgb, var(--accent) 35%, var(--bg-2));
   color: var(--on-accent);
 }
@@ -5523,15 +5523,15 @@ img.emoji {
   color: var(--text-2);
   user-select: none;
 }
-.bubble.mine .dm-meta,
-.bubble.mine .dm-meta .read {
+.dm-bubble.mine .dm-meta,
+.dm-bubble.mine .dm-meta .read {
   color: color-mix(in srgb, var(--on-accent) 80%, transparent);
 }
 .dm-retry {
   display: inline-flex;
   color: var(--warn);
 }
-@keyframes bubble-in {
+@keyframes dm-bubble-in {
   from {
     opacity: 0;
     transform: translateY(6px) scale(0.96);
@@ -5646,7 +5646,7 @@ img.emoji {
     margin: 0;
     border-radius: 0;
   }
-  .bubble {
+  .dm-bubble {
     max-width: 86%;
   }
 }

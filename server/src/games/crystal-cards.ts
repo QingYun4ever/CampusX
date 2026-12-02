@@ -3,7 +3,7 @@
  *
  * 规则引擎用开源的 uno-engine（MIT，github.com/danguilherme/uno）：发牌、能不能接、
  * 跳过 / 反转 / +2 / 变色 / 变色 +4 的效果都交给它。外面这层补上它没管的：
- * - 一回合只能摸一张，摸完只能出刚摸到的那张或者跳过
+ * - 一回合只能摸一张，摸到能接的牌可以出或跳过，接不上则自动跳过
  * - 摸牌堆空了把弃牌堆洗回去（引擎会凭空再造一副新牌，手里的牌就重复了）
  * - 有人出完就结束，之后的操作都拒绝
  * - 报单 / 抓报单：剩一张没报单被别人抓到，罚摸两张
@@ -130,6 +130,7 @@ export class CrystalCards {
   }
   /** 剩一张、没报单、能被抓的座位 */
   catchable() {
+    if (this.winner !== null || (!this.pile.length && !this.discard.length)) return [];
     return Array.from({ length: this.seats }, (_, i) => i).filter((i) => this.handSize(i) === 1 && !this.yelled.has(i));
   }
 
@@ -150,18 +151,24 @@ export class CrystalCards {
       card.color = colorOf[gem];
     }
     const prev = this.game.discardedCard;
+    const victim = card.value === Value.DRAW_TWO || card.value === Value.WILD_DRAW_FOUR
+      ? this.game.nextPlayer
+      : null;
+    const victimSize = victim?.hand.length;
     // 两张一样的牌（同色同点）引擎按值找，先把要出的这张挪到最前面，免得出错张
     p.hand.splice(index, 1);
     p.hand.unshift(card);
-    this.game.play(card, { silent: true });
+    // 功能牌的罚摸发生在 play 内，旧顶牌此时已可回收。
     this.discard.push(prev);
+    this.game.play(card, { silent: true });
+    if (victim && victim.hand.length !== victimSize) this.yelled.delete(Number(victim.name));
     this.drawnCard = null;
     if (p.hand.length === 0) this.winner = seat;
     if (p.hand.length !== 1) this.yelled.delete(seat);
     return view(card);
   }
 
-  /** 摸一张；返回摸到的牌和它能不能出 */
+  /** 摸一张；返回摸到的牌和它能不能出，接不上时自动过牌 */
   draw(seat: number) {
     this.assertTurn(seat);
     if (this.drawnCard) throw new Error('这回合已经摸过了');
@@ -169,7 +176,7 @@ export class CrystalCards {
     const before = p.hand.length;
     this.game.draw(p, 1, { silent: true });
     const card = p.hand[p.hand.length - 1];
-    this.yelled.delete(seat);
+    if (p.hand.length !== before) this.yelled.delete(seat);
     if (p.hand.length === before) {
       // 牌全在别人手里，摸不到：直接算过
       this.pass(seat, true);
@@ -177,7 +184,9 @@ export class CrystalCards {
     }
     this.drawnCard = card;
     const top = this.game.discardedCard;
-    return { card: view(card), playable: card.isWildCard() || card.color === top.color || card.value === top.value };
+    const playable = card.isWildCard() || card.color === top.color || card.value === top.value;
+    if (!playable) this.pass(seat);
+    return { card: view(card), playable };
   }
 
   /** 摸过牌后不出，轮到下一个 */
@@ -197,12 +206,15 @@ export class CrystalCards {
     this.yelled.add(seat);
   }
 
-  /** 抓报单：对方剩一张又没报单，罚摸两张。返回抓没抓到 */
+  /** 抓报单：对方剩一张又没报单，最多罚摸两张。返回实际摸到的张数 */
   catch(target: number) {
-    if (this.winner !== null) return false;
-    if (this.handSize(target) !== 1 || this.yelled.has(target)) return false;
-    (this.game as unknown as { privateDraw: (p: unknown, n: number) => void }).privateDraw(this.player(target), 2);
-    return true;
+    if (this.winner !== null || this.handSize(target) !== 1 || this.yelled.has(target)) return 0;
+    const p = this.player(target);
+    const before = p.hand.length;
+    // The dependency exposes this operation only as a private method.
+    const engine = this.game as unknown as { privateDraw: (p: unknown, n: number) => void };
+    engine.privateDraw(p, 2);
+    return p.hand.length - before;
   }
 
   /** 机器人：先出能接的功能牌和大点数，留着变色牌；接不上就摸，摸到能出就出。返回要做的动作 */

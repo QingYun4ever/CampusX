@@ -333,11 +333,11 @@ export function GameRoom() {
         case 'catch': {
           const target = e.target ?? -1;
           bubble(e.seat, '抓到了！', 'good', delay);
-          bubble(target, '没报单 +2', 'bad', delay + 160);
+          bubble(target, `没报单 +${e.n ?? 2}`, 'bad', delay + 160);
           shake(target, delay + 160);
           later(delay, sfx.penalty);
           const to = seatPoint(target);
-          for (let i = 0; i < 2; i++) {
+          for (let i = 0; i < (e.n ?? 2); i++) {
             const card = target === me ? takeMine() : null;
             if (pile && to) fly({ card, flip: !!card, from: pile, to, delay: delay + 200 + i * 120, size: target === me ? 'md' : 'sm', spin: jitter(e.seq, i, 12) });
           }
@@ -544,7 +544,7 @@ export function GameRoom() {
                     </span>
                     <span className="seat-tags">
                       {i === nextSeat && playing && <span className="seat-tag">下家</span>}
-                      {s.cards === 1 && s.yelled && <span className="seat-tag yell">报单</span>}
+                      {s.cards <= 2 && s.yelled && <span className="seat-tag yell">报单</span>}
                       {s.auto && !s.bot && <span className="seat-tag">{s.left ? '已离开' : '托管'}</span>}
                     </span>
                     {playing && inRoom && room.catchable.includes(i) && (
@@ -639,7 +639,7 @@ export function GameRoom() {
                       <span className="me-turn-text">
                         <b>轮到你了</b>
                         <span className="muted small me-hint">
-                          {room.hasDrawn ? '刚摸到的能出就出，不出就跳过' : room.playable.some(Boolean) ? '点一下或往上拖出牌' : '没有能接的，摸一张吧'}
+                          {room.hasDrawn ? '可以出刚摸到的牌，或者点跳过' : room.playable.some(Boolean) ? '点一下或往上拖出牌' : '没有能接的，摸一张吧'}
                         </span>
                       </span>
                     </>

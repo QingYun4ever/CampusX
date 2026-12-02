@@ -32,7 +32,7 @@
   height: 56px;
 }
 
-.bubble:has(.dm-image-grid) {
+.dm-bubble:has(.dm-image-grid) {
   width: 308px;
 }
 
