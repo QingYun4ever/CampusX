@@ -1,0 +1,464 @@
+/* ============================================================
+   吧的频道：频道栏、管理弹窗、文字频道聊天页
+   ============================================================ */
+
+.channel-bar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.channel-bar::-webkit-scrollbar {
+  display: none;
+}
+.channel-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+.channel-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.channel-chip.on {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+}
+.channel-chip.unread {
+  color: var(--text);
+  font-weight: 800;
+}
+.channel-chip.manage {
+  border-style: dashed;
+  padding: 0 11px;
+}
+.channel-lock {
+  opacity: 0.7;
+}
+.channel-dot {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.channel-intro {
+  display: flex;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+}
+.channel-intro > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.channel-intro b {
+  color: var(--text);
+}
+.channel-intro p {
+  margin: 2px 0 0;
+}
+
+/* 管理弹窗 */
+.channels-modal .modal-body > p {
+  margin: 0;
+  line-height: 1.6;
+}
+.channel-rows {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.channel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 14px;
+  min-height: 52px;
+}
+.channel-row + .channel-row {
+  border-top: 1px solid var(--line);
+}
+.channel-row .grow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.channel-row .grow b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.channel-row.fixed {
+  background: var(--bg-2);
+}
+.channel-row .icon-btn.danger {
+  color: var(--danger);
+}
+.channel-form {
+  gap: 16px;
+}
+.channel-form .setting-row .grow {
+  display: flex;
+  flex-direction: column;
+}
+.channel-form .row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+}
+.channel-members {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.channel-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.channel-add > :first-child {
+  flex: 1;
+}
+.channel-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.channel-member .grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 文字频道 ---------- */
+.ch-chat {
+  display: flex;
+  flex-direction: column;
+  height: var(--dm-viewport-height, var(--viewport-height));
+  min-height: 0;
+}
+.shell.in-chat .main-col {
+  min-height: 0;
+  padding-bottom: 0;
+}
+.ch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 57px;
+  padding: 8px 12px;
+  padding-top: calc(8px + var(--safe-top));
+  border-bottom: 1px solid var(--line);
+  background: var(--glass);
+  backdrop-filter: var(--blur);
+}
+.ch-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ch-title b {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 17px;
+}
+.ch-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0 12px;
+}
+.ch-older {
+  display: block;
+  margin: 8px auto;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ch-welcome {
+  padding: 24px 16px 12px;
+}
+.ch-welcome-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--bg-2);
+}
+.ch-welcome h3 {
+  margin: 10px 0 4px;
+  font-size: 22px;
+}
+.ch-welcome p {
+  margin: 0;
+  line-height: 1.6;
+  font-size: 14px;
+}
+.ch-day {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 16px 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ch-day::before,
+.ch-day::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.ch-msg {
+  position: relative;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 12px;
+  padding: 6px 16px 2px;
+  margin-top: 8px;
+  cursor: default;
+}
+.ch-msg.grouped {
+  margin-top: 0;
+  padding-top: 1px;
+}
+.ch-msg:hover,
+.ch-msg.active {
+  background: var(--hover);
+}
+.ch-avatar {
+  grid-row: span 2;
+  align-self: start;
+}
+.ch-side-time {
+  font-size: 11px;
+  color: var(--text-2);
+  text-align: center;
+  padding-top: 3px;
+  visibility: hidden;
+}
+.ch-msg:hover .ch-side-time,
+.ch-msg.active .ch-side-time {
+  visibility: visible;
+}
+.ch-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ch-name {
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-meta time {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.ch-body .content {
+  font-size: 15px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ch-gone {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  font-style: italic;
+  text-align: left;
+}
+.ch-gone.link {
+  cursor: pointer;
+}
+.ch-quote {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 2px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.ch-quote b {
+  color: var(--text);
+  flex-shrink: 0;
+}
+.ch-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.ch-images img {
+  max-width: min(260px, 100%);
+  max-height: 260px;
+  border-radius: 10px;
+  object-fit: cover;
+  cursor: zoom-in;
+  background: var(--bg-2);
+}
+.ch-actions {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 0 4px;
+}
+.ch-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ch-actions button.danger {
+  color: var(--danger);
+}
+.ch-compose {
+  flex-shrink: 0;
+  padding: 8px 12px calc(8px + var(--safe-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.ch-compose-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
+.ch-compose textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  min-height: 44px;
+  max-height: 160px;
+  field-sizing: content;
+  padding: 11px 16px;
+  margin-left: 4px;
+  border-radius: 22px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 15.5px;
+  line-height: 1.4;
+  outline: 0;
+}
+.ch-compose textarea:focus {
+  border-color: var(--accent);
+}
+.ch-compose .dm-send {
+  width: 44px;
+  height: 44px;
+  margin-left: 4px;
+}
+.ch-replying {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 6px 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.ch-replying span {
+  flex: 1;
+  min-width: 0;
+}
+.ch-drafts {
+  display: flex;
+  gap: 8px;
+  padding: 0 4px 8px;
+}
+.ch-draft {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.ch-draft img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ch-draft .spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+.ch-cant {
+  flex-shrink: 0;
+  padding: 14px 16px calc(14px + var(--safe-bottom));
+  border-top: 1px solid var(--line);
+  text-align: center;
+  color: var(--text-2);
+  font-size: 14px;
+}
+.ch-cant a {
+  color: var(--accent);
+  margin: 0 2px;
+}
+

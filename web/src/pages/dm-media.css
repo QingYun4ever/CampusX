@@ -198,3 +198,46 @@
   margin-top: 6px;
   min-width: 120px;
 }
+
+/* 建群时的私密性提示 */
+.group-privacy {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, #00ba7c 45%, transparent);
+  background: color-mix(in srgb, #00ba7c 9%, transparent);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.group-privacy-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #00a36c;
+  font-size: 15px;
+}
+.group-privacy ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+.group-privacy li + li {
+  margin-top: 3px;
+}
+.group-privacy li b {
+  color: #00a36c;
+}
+.group-privacy p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.group-privacy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #00ba7c 12%, transparent);
+  color: #00a36c;
+  font-size: 12px;
+  font-weight: 600;
+}

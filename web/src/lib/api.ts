@@ -374,6 +374,46 @@ export interface BoardDetail extends Board {
   levels: { exp: number[]; titles: string[]; defaults: string[]; custom: string[] };
   /** 没加入时为 null */
   me: MyLevel | null;
+  /** 吧里的频道（默认的「帖子」区不在里面），只有我能看到的；旧服务器没有 */
+  channels?: BoardChannel[];
+}
+
+/** 吧里的频道：forum 论坛（帖子），text 文字（聊天） */
+export interface BoardChannel {
+  id: number;
+  kind: 'forum' | 'text';
+  name: string;
+  topic: string;
+  /** 私密频道：只有吧主、吧务和被加进来的人能看到 */
+  private: boolean;
+  /** 只有吧主、吧务能发 */
+  locked: boolean;
+  memberCount: number;
+  lastMessageAt: number | null;
+  /** 文字频道有我没看过的消息（加入了吧才算） */
+  unread: boolean;
+}
+
+export interface ChannelMessage {
+  id: number;
+  sender: User | null;
+  content: string;
+  images: string[];
+  reply: { id: number; name: string; content: string } | null;
+  deleted: boolean;
+  /** 被吧主、吧务删掉的 */
+  removed: boolean;
+  blocked: boolean;
+  mine: boolean;
+  canDelete: boolean;
+  createdAt: number;
+}
+
+export interface ChannelMessagesPage {
+  items: ChannelMessage[];
+  hasMore: boolean;
+  deletedIds: number[];
+  canSpeak: boolean;
 }
 
 export interface RankingItem extends LevelInfo {
@@ -416,6 +456,10 @@ export interface Post {
   id: number;
   author: UserLite;
   board: BoardRef | null;
+  /** 吧里的论坛频道；默认的「帖子」区是 null（旧服务器没有） */
+  channel?: { id: number; name: string; private: boolean } | null;
+  /** false：发帖时选了不上首页（旧服务器没有） */
+  home?: boolean;
   parentId: number | null;
   rootId: number | null;
   parentUsername: string | null;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, Eye, Hash, ImagePlus, PenLine, ShieldAlert, X } from 'lucide-react';
+import { Check, ChevronDown, Eye, EyeOff, Hash, House, ImagePlus, Lock, PenLine, ShieldAlert, X } from 'lucide-react';
 import { api, ApiError, uploadImage, type Board, type Post } from '../lib/api';
 import { ImageCropper } from './ImageCropper';
 import { useMe } from '../lib/auth';
@@ -133,6 +133,8 @@ export function Composer({
   replyTo,
   quoteOf,
   boardSlug,
+  channel,
+  privatePlace,
   text: initialText,
   autoFocus,
   onPosted,
@@ -154,6 +156,8 @@ export function Composer({
   const [uploading, setUploading] = useState(0);
   const [busy, setBusy] = useState(false);
   const [board, setBoard] = useState(boardSlug ?? '');
+  /** 上不上首页（只对主楼有用；私密吧、私密频道里服务器一律不上） */
+  const [home, setHome] = useState(true);
   const ta = useRef<HTMLTextAreaElement>(null);
   const selection = useRef<[number, number]>([0, 0]);
   const pendingSelection = useRef<[number, number] | null>(null);
@@ -286,6 +290,8 @@ export function Composer({
           parentId: target?.id ?? null,
           quoteOfId: quoteOf?.id,
           boardSlug: target ? null : board || null,
+          ...(!target && board && channel && board === boardSlug ? { channelId: channel.id } : {}),
+          ...(!target ? { home: home && !privatePlace } : {}),
           tags,
         },
       });
@@ -371,6 +377,11 @@ export function Composer({
         <Avatar src={me.avatar} name={me.displayName} size={40} decoration={me.avatarDecoration} />
         <div className="composer-body">
           {!target && !boardSlug && <BoardPicker value={board} onChange={setBoard} />}
+          {!target && boardSlug && channel && (
+            <div className="composer-channel muted small">
+              发到 <b># {channel.name}</b>{privatePlace && <><Lock size={12} aria-hidden /> 私密频道</>}
+            </div>
+          )}
           {preview ? (
             <div className="composer-preview">
               {text.trim() ? <RichText text={text} /> : <span className="muted">没有内容可以预览</span>}
@@ -478,6 +489,22 @@ export function Composer({
               {preview ? <PenLine size={20} /> : <Eye size={20} />}
             </button>
             <span className="spacer" />
+            {!target && (privatePlace ? (
+              <span className="composer-home off" title="私密吧、私密频道里的帖子只有能进来的人看得到，不会上首页">
+                <Lock size={14} /> 不上首页
+              </span>
+            ) : (
+              <button
+                type="button"
+                className={`composer-home ${home ? 'on' : 'off'}`}
+                aria-pressed={home}
+                title={home ? '会出现在首页（推荐、最新、关注）。点一下改成只在吧里和个人主页显示' : '只在吧里和你的个人主页显示，不上首页。点一下改回来'}
+                onClick={() => setHome((h) => !h)}
+              >
+                {home ? <House size={14} /> : <EyeOff size={14} />}
+                {home ? '上首页' : '不上首页'}
+              </button>
+            ))}
             <CharRing len={len} />
             <button className="btn btn-primary" disabled={!canPost} onClick={submit}>
               {busy ? <Spinner size={18} inline /> : target ? '回复' : '发布'}

@@ -28,6 +28,7 @@ export interface EventRow {
 /** 算参与的帖子：活动期间发的、带这个话题的、公开的主帖 */
 export const EVENT_POSTS = `p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0 AND p.status = 'ok'
   AND (p.board_id IS NULL OR EXISTS (SELECT 1 FROM boards eb WHERE eb.id = p.board_id AND eb.visibility = 'public'))
+        AND (p.channel_id IS NULL OR EXISTS (SELECT 1 FROM board_channels ec WHERE ec.id = p.channel_id AND ec.private = 0))
   AND p.created_at >= $start AND p.created_at < $end
   AND p.id IN (SELECT post_id FROM post_tags WHERE tag = $tag)`;
 
@@ -94,7 +95,8 @@ export function eventRewardForPost(postId: number) {
   const p = get<{ id: number; author_id: number; created_at: number; role: string; ok: number }>(
     `SELECT p.id, p.author_id, p.created_at, u.role,
        (p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0 AND p.status = 'ok'
-        AND (p.board_id IS NULL OR EXISTS (SELECT 1 FROM boards eb WHERE eb.id = p.board_id AND eb.visibility = 'public'))) AS ok
+        AND (p.board_id IS NULL OR EXISTS (SELECT 1 FROM boards eb WHERE eb.id = p.board_id AND eb.visibility = 'public'))
+        AND (p.channel_id IS NULL OR EXISTS (SELECT 1 FROM board_channels ec WHERE ec.id = p.channel_id AND ec.private = 0))) AS ok
      FROM posts p JOIN users u ON u.id = p.author_id WHERE p.id = $id`,
     { id: postId },
   );
@@ -151,7 +153,8 @@ export function approveEntry(id: number, adminId: number) {
   if (x.status !== 'pending') throw new HttpError(409, '这条已经审核过了');
   const ok = get(
     `SELECT 1 FROM posts p WHERE p.id = $id AND p.deleted = 0 AND p.status = 'ok'
-       AND (p.board_id IS NULL OR EXISTS (SELECT 1 FROM boards eb WHERE eb.id = p.board_id AND eb.visibility = 'public'))`,
+       AND (p.board_id IS NULL OR EXISTS (SELECT 1 FROM boards eb WHERE eb.id = p.board_id AND eb.visibility = 'public'))
+        AND (p.channel_id IS NULL OR EXISTS (SELECT 1 FROM board_channels ec WHERE ec.id = p.channel_id AND ec.private = 0))`,
     { id: x.post_id },
   );
   if (!ok) throw new HttpError(400, '这条帖子已经删除或者不公开了，只能驳回');

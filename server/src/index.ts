@@ -23,7 +23,8 @@ import { installMetrics } from './metrics.ts';
 import { loadRoutes } from './routes/load.ts';
 import { startObjectStore } from './object-store.ts';
 import { dmRoutes } from './routes/dm.ts';
-import { groupRoutes } from './routes/groups.ts';
+import { groupRoutes, startGroupEncryption } from './routes/groups.ts';
+import { channelRoutes } from './routes/channels.ts';
 import { gameRoutes } from './routes/games.ts';
 import { miscRoutes } from './routes/misc.ts';
 import { postRoutes } from './routes/posts.ts';
@@ -138,6 +139,7 @@ await app.register(
     await api.register(miscRoutes);
     await api.register(dmRoutes);
     await api.register(groupRoutes);
+    await api.register(channelRoutes);
     await api.register(gameRoutes);
     await api.register(safetyRoutes);
     await api.register(siteRoutes);
@@ -159,6 +161,7 @@ startObjectStore();
 startBackups();
 startBots();
 startPixiv();
+startGroupEncryption();
 sweepExpiredPro();
 setInterval(() => {
   try {

@@ -392,6 +392,7 @@ function collectExpiredUploads() {
              AND NOT EXISTS (SELECT 1 FROM custom_emojis WHERE file = su.name AND (removed = 0 OR sent = 1))
              AND NOT EXISTS (SELECT 1 FROM emoji_pack_items WHERE file = su.name AND (removed = 0 OR sent = 1))
              AND NOT EXISTS (SELECT 1 FROM pixiv_items WHERE image = '/uploads/' || su.name AND status = 'pending')
+             AND NOT EXISTS (SELECT 1 FROM board_channel_message_images WHERE url = '/uploads/' || su.name)
            ORDER BY su.name LIMIT $limit`,
           { cursor, cutoff, t, limit: gcBatchSize },
         );

@@ -13,7 +13,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Bell,
@@ -35,12 +35,12 @@ import {
   Gamepad2,
   Bot,
 } from 'lucide-react';
-import { api, NOTIFICATION_QUERY, type Board, type SiteStats, type User } from '../lib/api';
+import { api, NOTIFICATION_QUERY, type Board, type BoardDetail, type SiteStats, type User } from '../lib/api';
 import { CURRENT, hasUnseen } from '../lib/changelog';
 import { useAuth, useMe } from '../lib/auth';
 import { useEscape } from '../lib/escape';
 import { getNavCollapsed, getNavWidth, NAV_W, setNavCollapsed, setNavWidth } from '../lib/theme';
-import { useCompose } from './compose';
+import { useCompose, type ComposeOpts } from './compose';
 import { FollowButton } from './FollowButton';
 import { CrystalIcon } from './Crystal';
 import { Logo } from './Logo';
@@ -492,8 +492,20 @@ function useScrollDirection() {
 export function Layout() {
   const compose = useCompose();
   const loc = useLocation();
-  const inChat = loc.pathname.startsWith('/messages/') || loc.pathname.startsWith('/groups/');
-  const isDm = loc.pathname === '/messages' || inChat;
+  const dmChat = loc.pathname.startsWith('/messages/') || loc.pathname.startsWith('/groups/');
+  // 吧里的文字频道（/b/吧/chat/频道）也是全屏聊天：不显示底部导航和发帖按钮，但不用私信的宽版布局
+  const inChat = dmChat || /^\/b\/[^/]+\/chat\//.test(loc.pathname);
+  const isDm = loc.pathname === '/messages' || dmChat;
+  const qc = useQueryClient();
+  /** 在吧里点发帖：带上吧和正在看的论坛频道 */
+  const boardCompose = (): ComposeOpts => {
+    const slug = /^\/b\/([^/]+)/.exec(loc.pathname)?.[1];
+    if (!slug) return {};
+    const b = qc.getQueryData<BoardDetail>(['board', slug]);
+    const cid = Number(new URLSearchParams(loc.search).get('c'));
+    const c = b?.channels?.find((x) => x.kind === 'forum' && x.id === cid);
+    return { boardSlug: slug, channel: c ? { id: c.id, name: c.name } : null, privatePlace: b?.visibility === 'private' || !!c?.private };
+  };
   const [collapsed, setCollapsed] = useState(getNavCollapsed);
   const [navW, setNavW] = useState(getNavWidth);
   const [resizing, setResizing] = useState(false);
@@ -611,10 +623,10 @@ export function Layout() {
           <Side />
         </div>
       </div>
-      {!isDm && !loc.pathname.startsWith('/games') && (
+      {!isDm && !inChat && !loc.pathname.startsWith('/games') && (
       <button
         className="fab mobile-only"
-        onClick={() => compose({ boardSlug: /^\/b\/([^/]+)/.exec(loc.pathname)?.[1] })}
+        onClick={() => compose(boardCompose())}
         aria-label="发帖"
       >
         <Feather size={24} />

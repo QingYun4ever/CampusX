@@ -997,3 +997,71 @@ CREATE TABLE IF NOT EXISTS pixiv_items (
 );
 CREATE INDEX IF NOT EXISTS idx_pixiv_items ON pixiv_items(bot_id, status, id);
 `);
+
+/*
+ * 吧的频道（像 Discord 服务器里的频道）。
+ * 每个吧有一个默认的「帖子」区（posts.channel_id 为 NULL），吧主、吧务可以再加：
+ *   forum：论坛频道，里面是帖子（posts.channel_id 指向它）
+ *   text：文字频道，实时聊天（board_channel_messages），不审核，靠吧务删除和举报
+ * private = 1 的是私密频道：只有吧主、吧务、站点管理员和被加进来的成员能看到。
+ * locked = 1：只有吧主、吧务能发（公告频道）。
+ * 私密吧、私密频道的内容不进首页；帖子也可以单独设置不进首页（posts.home = 0）。
+ */
+db.exec(`
+CREATE TABLE IF NOT EXISTS board_channels (
+  id         INTEGER PRIMARY KEY,
+  board_id   INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'forum',
+  name       TEXT NOT NULL,
+  topic      TEXT NOT NULL DEFAULT '',
+  private    INTEGER NOT NULL DEFAULT 0,
+  locked     INTEGER NOT NULL DEFAULT 0,
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  last_message_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_board_channels ON board_channels(board_id, position);
+CREATE TABLE IF NOT EXISTS board_channel_members (
+  channel_id INTEGER NOT NULL REFERENCES board_channels(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (channel_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_board_channel_members_user ON board_channel_members(user_id);
+CREATE TABLE IF NOT EXISTS board_channel_messages (
+  id         INTEGER PRIMARY KEY,
+  channel_id INTEGER NOT NULL REFERENCES board_channels(id) ON DELETE CASCADE,
+  sender_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  content    TEXT NOT NULL DEFAULT '',
+  images     TEXT NOT NULL DEFAULT '[]',
+  reply_to   INTEGER,
+  deleted    INTEGER NOT NULL DEFAULT 0,
+  deleted_by INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_board_channel_messages ON board_channel_messages(channel_id, id);
+CREATE INDEX IF NOT EXISTS idx_board_channel_messages_sender ON board_channel_messages(sender_id);
+CREATE TABLE IF NOT EXISTS board_channel_reads (
+  channel_id   INTEGER NOT NULL REFERENCES board_channels(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  last_read_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (channel_id, user_id)
+) WITHOUT ROWID;
+`);
+addColumn('posts', 'channel_id', 'INTEGER');
+if (addColumn('posts', 'home', 'INTEGER NOT NULL DEFAULT 1')) {
+  // 私密吧里以前发的帖子：标成不上首页，以后吧改成公开也不会一下子涌上首页
+  db.exec("UPDATE posts SET home = 0 WHERE board_id IN (SELECT id FROM boards WHERE visibility = 'private')");
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_posts_channel ON posts(channel_id, last_activity_at, id) WHERE channel_id IS NOT NULL');
+// 文字频道消息里引用的图片（站点上传），清理任务据此保留
+db.exec(`
+CREATE TABLE IF NOT EXISTS board_channel_message_images (
+  message_id INTEGER NOT NULL REFERENCES board_channel_messages(id) ON DELETE CASCADE,
+  url        TEXT NOT NULL,
+  PRIMARY KEY (message_id, url)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_board_channel_message_images_url ON board_channel_message_images(url);
+`);

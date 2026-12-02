@@ -12,7 +12,7 @@
  * 推荐的排完了，接着按时间往更早的翻。
  */
 import { all, now } from './db.ts';
-import { visibleTo } from './serialize.ts';
+import { onHome, visibleTo } from './serialize.ts';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 30;
@@ -51,7 +51,7 @@ function compute(me: number): Ranked {
      FROM posts p
      WHERE p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0
        AND (p.status = 'ok' OR (p.status = 'pending' AND p.author_id = $me))
-       AND p.created_at > $since AND ${visibleTo('p.')}
+       AND p.created_at > $since AND ${visibleTo('p.')} AND ${onHome('p')}
        AND p.author_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = $me)
      ORDER BY p.id DESC LIMIT $limit`,
     { me, since: t - WINDOW_DAYS * DAY, limit: MAX_CANDIDATES },

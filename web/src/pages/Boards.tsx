@@ -1,5 +1,5 @@
 import { useRef, useState, type CSSProperties, type MouseEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot as BotIcon, ChevronRight, Crown, Lock, Megaphone, Pencil, Plus, Shield, UserMinus, X } from 'lucide-react';
 import { Composer } from '../components/Composer';
@@ -12,6 +12,7 @@ import { useMe } from '../lib/auth';
 import { fullTime, timeAgo } from '../lib/format';
 import { LevelBadge } from '../components/Level';
 import { CheckinAll, LevelStrip } from './BoardLevels';
+import { ChannelBar, ChannelIntro } from './BoardChannels';
 
 function JoinButton({ board }: { board: Board }) {
   const qc = useQueryClient();
@@ -713,8 +714,11 @@ function ViewersModal({ b, onClose }: { b: BoardDetail; onClose: () => void }) {
   );
 }
 
-function Pinned({ slug }: { slug: string }) {
-  const q = useQuery({ queryKey: ['board-pinned', slug], queryFn: () => api<Post[]>(`/boards/${slug}/pinned`) });
+function Pinned({ slug, channel }: { slug: string; channel: number | null }) {
+  const q = useQuery({
+    queryKey: ['board-pinned', slug, channel],
+    queryFn: () => api<Post[]>(`/boards/${slug}/pinned${channel ? `?channel=${channel}` : ''}`),
+  });
   if (!q.data?.length) return null;
   return (
     <div className="pinned-list">
@@ -733,6 +737,8 @@ export function BoardPage() {
   const [announcing, setAnnouncing] = useState(false);
   const [team, setTeam] = useState(false);
   const [viewers, setViewers] = useState(false);
+  // ?c=频道 id：正在看的论坛频道（文字频道是单独的聊天页）
+  const [params, setParams] = useSearchParams();
   const q = useQuery({ queryKey: ['board', slug], queryFn: () => api<BoardDetail>(`/boards/${slug}`) });
   if (q.isPending) return <><TopBar back title="吧" /><PostSkeleton /></>;
   if (q.isError) return (
@@ -751,6 +757,11 @@ export function BoardPage() {
   const canEdit = b.myRole === 'owner' || me.role === 'admin';
   const isPrivate = b.visibility === 'private';
   const canSeeViewers = isPrivate && (b.myRole === 'owner' || b.myRole === 'mod');
+  const channel = b.channels?.find((c) => c.kind === 'forum' && c.id === Number(params.get('c'))) ?? null;
+  const channelId = channel?.id ?? null;
+  const selectChannel = (id: number | null) => setParams(id ? { c: String(id) } : {}, { replace: true });
+  const privatePlace = isPrivate || !!channel?.private;
+  const canPostHere = !channel?.locked || !!b.myRole;
   return (
     <>
       <TopBar back title={`${b.name}吧`} sub={`${b.postCount} 帖`} />
@@ -791,9 +802,19 @@ export function BoardPage() {
         )}
       </div>
       <Announcement b={b} onEdit={() => setAnnouncing(true)} />
-      <div className="desktop-composer">
-        <Composer boardSlug={b.slug} placeholder={`在${b.name}吧发帖`} />
-      </div>
+      <ChannelBar b={b} current={channelId} onSelect={selectChannel} />
+      {channel && <ChannelIntro c={channel} />}
+      {canPostHere && (
+        <div className="desktop-composer">
+          <Composer
+            key={channelId ?? 0}
+            boardSlug={b.slug}
+            channel={channel}
+            privatePlace={privatePlace}
+            placeholder={channel ? `在 #${channel.name} 发帖` : `在${b.name}吧发帖`}
+          />
+        </div>
+      )}
       <div className="tabs-wrap">
         <Tabs
           value={sort}
@@ -804,11 +825,11 @@ export function BoardPage() {
           ]}
         />
       </div>
-      <Pinned slug={slug} />
+      <Pinned slug={slug} channel={channelId} />
       <Feed
-        key={sort}
-        queryKey={['board-posts', slug, sort]}
-        path={`/boards/${slug}/posts?sort=${sort}`}
+        key={`${sort}-${channelId ?? 0}`}
+        queryKey={['board-posts', slug, sort, channelId]}
+        path={`/boards/${slug}/posts?sort=${sort}${channelId ? `&channel=${channelId}` : ''}`}
         empty={<Empty title="还没有帖子">发第一帖，坐个沙发。</Empty>}
       />
       {editing && <BoardForm board={b} onClose={() => setEditing(false)} />}

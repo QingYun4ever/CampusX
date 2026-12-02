@@ -3,12 +3,13 @@ import { z } from 'zod';
 import { all, get, now, run, tx, type Row } from '../db.ts';
 import { endBoostsInBoard } from '../boosts.ts';
 import type { SessionUser } from '../auth.ts';
-import { boardRole, HIDDEN_BOARDS, hydrate, postSelect } from '../serialize.ts';
+import { boardRole, canViewChannel, HIDDEN_BOARDS, hydrate, postSelect } from '../serialize.ts';
 import { consumeDraftUploads, siteUploadUrl } from '../site-uploads.ts';
 import { HttpError, me, parse } from '../util.ts';
 import { checkin, dayOf, DEFAULT_TITLES, LEVEL_EXP, levelInfo, MAX_LEVEL, myLevel, parseTitles, rankOf, ranking, titleOf } from '../levels.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
 import { addBotToBoard, removeBotFromBoard } from '../bots.ts';
+import { boardChannels } from './channels.ts';
 import { balanceOf, checkinIntentSchema, CRYSTAL, crystalCheckin, spend } from '../crystals.ts';
 
 const PAGE = 20;
@@ -74,6 +75,8 @@ function boardDetail(r: Row, user: SessionUser) {
       ? { text: r.announcement as string, updatedAt: r.announcement_at as number, by: userRow(r.announcement_by as number | null) }
       : null,
     myRole,
+    /** 吧里的频道（默认的「帖子」区不在里面），只有我能看到的 */
+    channels: boardChannels(base.id, user),
     /** 18 个等级的门槛和头衔；custom 是吧主改过的（空字符串表示用默认） */
     levels: {
       exp: LEVEL_EXP,
@@ -149,6 +152,17 @@ function findBoard(slug: string, meId: number) {
 }
 function detail(slug: string, user: SessionUser) {
   return boardDetail(findRow(slug, user.id), user);
+}
+/** ?channel=频道 id：论坛频道里的帖子；不带是默认的「帖子」区（null） */
+function channelParam(boardId: number, raw: string | undefined, user: SessionUser) {
+  if (!raw) return null;
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id) || id <= 0
+      || !get("SELECT 1 FROM board_channels WHERE id = $c AND board_id = $b AND kind = 'forum'", { c: id, b: boardId })
+      || !canViewChannel(id, user)) {
+    throw new HttpError(404, '频道不存在');
+  }
+  return id;
 }
 const slugOf = (req: { params: unknown }) => (req.params as { slug: string }).slug;
 
@@ -337,10 +351,11 @@ export async function boardRoutes(app: FastifyInstance) {
   app.get('/boards/:slug/pinned', async (req) => {
     const user = me(req);
     const b = findBoard(slugOf(req), user.id);
+    const channel = channelParam(b.id, (req.query as { channel?: string }).channel, user);
     const rows = all(
-      `${postSelect()} WHERE p.board_id = $b AND p.pinned_at IS NOT NULL AND p.deleted = 0 AND p.status = 'ok'
+      `${postSelect()} WHERE p.board_id = $b AND p.channel_id IS $ch AND p.pinned_at IS NOT NULL AND p.deleted = 0 AND p.status = 'ok'
        ORDER BY p.pinned_at DESC`,
-      { me: user.id, b: b.id },
+      { me: user.id, b: b.id, ch: channel },
     );
     return hydrate(rows, user.id);
   });
@@ -510,7 +525,8 @@ export async function boardRoutes(app: FastifyInstance) {
   app.get('/boards/:slug/posts', async (req) => {
     const user = me(req);
     const b = findBoard((req.params as { slug: string }).slug, user.id);
-    const q = req.query as { sort?: string; cursor?: string };
+    const q = req.query as { sort?: string; cursor?: string; channel?: string };
+    const channel = channelParam(b.id, q.channel, user);
     const active = q.sort !== 'new';
     const [ca, cid] = (q.cursor ?? '').split('_').map(Number);
     const hasCursor = Number.isFinite(ca) && Number.isFinite(cid) && cid > 0;
@@ -518,19 +534,19 @@ export async function boardRoutes(app: FastifyInstance) {
     const rows = active
       ? all(
           `${postSelect()}
-           WHERE p.board_id = $b AND p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0
+           WHERE p.board_id = $b AND p.channel_id IS $ch AND p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0
              AND p.pinned_at IS NULL
              AND ($has = 0 OR p.last_activity_at < $ca OR (p.last_activity_at = $ca AND p.id < $cid))
            ORDER BY p.last_activity_at DESC, p.id DESC LIMIT $limit`,
-          { me: user.id, b: b.id, has: hasCursor ? 1 : 0, ca, cid, limit: PAGE },
+          { me: user.id, b: b.id, ch: channel, has: hasCursor ? 1 : 0, ca, cid, limit: PAGE },
         )
       : all(
           `${postSelect()}
-           WHERE p.board_id = $b AND p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0
+           WHERE p.board_id = $b AND p.channel_id IS $ch AND p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0
              AND p.pinned_at IS NULL
              AND ($has = 0 OR p.id < $cid)
            ORDER BY p.id DESC LIMIT $limit`,
-          { me: user.id, b: b.id, has: hasCursor ? 1 : 0, cid, limit: PAGE },
+          { me: user.id, b: b.id, ch: channel, has: hasCursor ? 1 : 0, cid, limit: PAGE },
         );
     const last = rows[rows.length - 1];
     return {

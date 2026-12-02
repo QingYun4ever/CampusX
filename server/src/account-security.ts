@@ -32,7 +32,10 @@ function securityKey() {
   }
   if (get('SELECT 1 FROM account_security WHERE totp_secret IS NOT NULL LIMIT 1')
       || get('SELECT 1 FROM account_totp_setup LIMIT 1')
-      || get('SELECT 1 FROM account_email_pending LIMIT 1')) {
+      || get('SELECT 1 FROM account_email_pending LIMIT 1')
+      // 群聊消息是用这把密钥派生出来的密钥加密的（chat-crypto.ts）
+      || get("SELECT 1 FROM chat_group_messages WHERE content LIKE 'enc1:%' LIMIT 1")
+      || get("SELECT 1 FROM settings WHERE key = 'group_files_encrypted'")) {
     throw new Error('账号安全密钥缺失，请从备份恢复');
   }
   const dir = fs.mkdtempSync(path.join(config.dataDir, '.account-key-'));
@@ -48,6 +51,11 @@ function securityKey() {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** 从账号安全密钥派生出给别的用途的密钥（比如群聊加密），这样备份里只要存一把 */
+export function derivedKey(label: string) {
+  return createHmac('sha256', securityKey()).update(`derive-v1\0${label}`).digest();
 }
 
 export function emailCodeHash(uid: number, email: string, code: string) {

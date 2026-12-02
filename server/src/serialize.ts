@@ -24,14 +24,33 @@ export const HIDDEN_BOARDS = `(SELECT hb.id FROM boards hb WHERE hb.visibility =
   AND NOT EXISTS (SELECT 1 FROM board_mods hm WHERE hm.board_id = hb.id AND hm.user_id = $me)
   AND NOT EXISTS (SELECT 1 FROM board_viewers hv WHERE hv.board_id = hb.id AND hv.user_id = $me))`;
 
-/** 帖子对 $me 可见（不在看不到的私密吧里）。alias 是表别名前缀，如 'p.' */
-export const visibleTo = (alias = '') => `(${alias}board_id IS NULL OR ${alias}board_id NOT IN ${HIDDEN_BOARDS})`;
+/**
+ * $me 看不到的私密频道（吧里的频道，见 db.ts 的 board_channels）。
+ * 私密频道只对吧主、吧务、站点管理员和被加进频道的人可见。
+ */
+export const HIDDEN_CHANNELS = `(SELECT hc.id FROM board_channels hc JOIN boards hcb ON hcb.id = hc.board_id
+  WHERE hc.private = 1
+  AND hcb.owner_id IS NOT $me
+  AND NOT EXISTS (SELECT 1 FROM users ha WHERE ha.id = $me AND ha.role = 'admin')
+  AND NOT EXISTS (SELECT 1 FROM board_mods hm WHERE hm.board_id = hc.board_id AND hm.user_id = $me)
+  AND NOT EXISTS (SELECT 1 FROM board_channel_members hcm WHERE hcm.channel_id = hc.id AND hcm.user_id = $me))`;
+
+/** 帖子对 $me 可见（不在看不到的私密吧、私密频道里）。alias 是表别名前缀，如 'p.' */
+export const visibleTo = (alias = '') => `(${alias}board_id IS NULL OR (${alias}board_id NOT IN ${HIDDEN_BOARDS}
+  AND (${alias}channel_id IS NULL OR ${alias}channel_id NOT IN ${HIDDEN_CHANNELS})))`;
+
+/** 帖子在公开的地方：不在私密吧、也不在私密频道里。alias 是表别名，如 'p' */
+export const publicPlace = (alias: string) => `((${alias}.board_id IS NULL OR EXISTS(
+    SELECT 1 FROM boards qb WHERE qb.id = ${alias}.board_id AND qb.visibility = 'public'
+  )) AND (${alias}.channel_id IS NULL OR EXISTS(
+    SELECT 1 FROM board_channels qc WHERE qc.id = ${alias}.channel_id AND qc.private = 0
+  )))`;
+
+/** 能上首页（推荐、最新、关注）：在公开的地方，且发帖时没有选「不上首页」 */
+export const onHome = (alias: string) => `(${alias}.home = 1 AND ${publicPlace(alias)})`;
 
 /** 引用源和引用通知都必须对所有人公开，而不仅对当前用户可见。 */
-export const publicPost = (alias: string) => `(${alias}.status = 'ok' AND ${alias}.deleted = 0
-  AND (${alias}.board_id IS NULL OR EXISTS(
-    SELECT 1 FROM boards qb WHERE qb.id = ${alias}.board_id AND qb.visibility = 'public'
-  )))`;
+export const publicPost = (alias: string) => `(${alias}.status = 'ok' AND ${alias}.deleted = 0 AND ${publicPlace(alias)})`;
 
 /** 通知列表、推送和未读数都以收件人当前的帖子权限为准。 */
 export const visibleNotification = `(
@@ -66,6 +85,7 @@ SELECT p.id, p.author_id, p.board_id, p.parent_id, p.root_id, p.repost_of, p.con
   u.username, u.display_name, u.avatar, u.avatar_decoration, u.role, u.class_name, u.verified, u.verified_note,
   u.pro_until, u.name_color, u.name_font, u.pro_title, (u.bot_owner_id IS NOT NULL) AS app_bot,
   b.slug AS board_slug, b.name AS board_name, b.icon AS board_icon, b.level_titles AS board_level_titles,
+  p.channel_id, pch.name AS channel_name, pch.private AS channel_private, p.home,
   be.exp AS author_exp,
   EXISTS(SELECT 1 FROM board_members am WHERE am.board_id = p.board_id AND am.user_id = p.author_id) AS author_member,
   pu.username AS parent_username,
@@ -97,6 +117,7 @@ FROM (SELECT * FROM posts WHERE (status = 'ok' OR (status = 'pending' AND author
   ${showBlocked ? '' : `AND ${NOT_BLOCKED}`}) p
 JOIN users u ON u.id = p.author_id
 LEFT JOIN boards b ON b.id = p.board_id
+LEFT JOIN board_channels pch ON pch.id = p.channel_id
 LEFT JOIN board_exp be ON be.board_id = p.board_id AND be.user_id = p.author_id
 LEFT JOIN post_quotes q ON q.post_id = p.id
 LEFT JOIN posts pp ON pp.id = p.parent_id
@@ -131,6 +152,10 @@ export interface PostDTO {
     blocked: boolean;
   };
   board: { slug: string; name: string; icon: string } | null;
+  /** 吧里的频道（默认的「帖子」区是 null） */
+  channel: { id: number; name: string; private: boolean } | null;
+  /** 发帖时选了不上首页（或者在私密吧 / 私密频道里）就是 false */
+  home: boolean;
   parentId: number | null;
   rootId: number | null;
   parentUsername: string | null;
@@ -207,6 +232,8 @@ function serializeRow(r: Row, quotes: Map<number, QuotePreview>): PostDTO {
       blocked: !!r.author_blocked,
     },
     board: r.board_slug ? { slug: r.board_slug, name: r.board_name, icon: r.board_icon } : null,
+    channel: r.channel_id && r.channel_name != null ? { id: r.channel_id as number, name: r.channel_name as string, private: !!r.channel_private } : null,
+    home: !!r.home,
     parentId: r.parent_id ?? null,
     rootId: r.root_id ?? null,
     parentUsername: r.parent_username ?? null,
@@ -455,6 +482,14 @@ export function boardRole(boardId: number | null, user: { id: number; role: stri
   if (r?.owner_id === user.id) return 'owner';
   if (r?.is_mod) return 'mod';
   return user.role === 'admin' ? 'admin' : null;
+}
+
+/** 能不能看到这个频道：先要能看到吧；私密频道只有吧主、吧务、站点管理员和频道成员 */
+export function canViewChannel(channelId: number, user: { id: number; role: string }) {
+  const c = get<{ board_id: number; private: number }>('SELECT board_id, private FROM board_channels WHERE id = $c', { c: channelId });
+  if (!c || !canViewBoard(c.board_id, user)) return false;
+  if (!c.private || boardRole(c.board_id, user)) return true;
+  return !!get('SELECT 1 FROM board_channel_members WHERE channel_id = $c AND user_id = $u', { c: channelId, u: user.id });
 }
 
 /** 能不能看到这个吧：公开吧所有人；私密吧只有吧主、吧务、可见成员和站点管理员 */

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.ts';
 import { all, get, now } from '../db.ts';
-import { HIDDEN_BOARDS, visibleNotification } from '../serialize.ts';
+import { HIDDEN_BOARDS, onHome, visibleNotification } from '../serialize.ts';
 import { me } from '../util.ts';
 import { announcementsSince } from './site.ts';
 import { eventsStartedSince } from '../events.ts';
@@ -191,7 +191,7 @@ export async function appRoutes(app: FastifyInstance) {
          WHERE p.author_id IN (SELECT followee_id FROM follows WHERE follower_id = $me)
            AND p.parent_id IS NULL AND p.repost_of IS NULL AND p.deleted = 0 AND p.status = 'ok'
            AND p.created_at > $from
-           AND (p.board_id IS NULL OR p.board_id NOT IN ${HIDDEN_BOARDS})
+           AND (p.board_id IS NULL OR p.board_id NOT IN ${HIDDEN_BOARDS}) AND ${onHome('p')}
          ORDER BY p.id DESC LIMIT 20`,
         { me: user.id, from },
       );

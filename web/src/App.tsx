@@ -42,6 +42,7 @@ const ProPage = lazy(() => import('./pages/Pro').then(({ ProPage }) => ({ defaul
 const BotsPage = lazy(() => import('./pages/Bots').then(({ BotsPage }) => ({ default: BotsPage })));
 const BotEditor = lazy(() => import('./pages/Bots').then(({ BotEditor }) => ({ default: BotEditor })));
 const BotDocs = lazy(() => import('./pages/BotDocs'));
+const ChannelChat = lazy(() => import('./pages/ChannelChat'));
 const Games = lazy(() => import('./pages/Games').then(({ Games }) => ({ default: Games })));
 const GameRoom = lazy(() => import('./pages/Games').then(({ GameRoom }) => ({ default: GameRoom })));
 const Messages = lazy(() => import('./pages/Messages').then(({ Messages }) => ({ default: Messages })));
@@ -152,6 +153,7 @@ export function App() {
           <Route path="/" element={<Home />} />
           <Route path="/boards" element={<Boards />} />
           <Route path="/b/:slug" element={<BoardPage />} />
+          <Route path="/b/:slug/chat/:id" element={<ChannelChat />} />
           <Route path="/post/:id" element={<PostDetail />} />
           <Route path="/u/:username" element={<Profile />} />
           <Route path="/u/:username/:list" element={<FollowList />} />

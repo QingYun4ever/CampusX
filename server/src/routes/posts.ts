@@ -5,7 +5,7 @@ import { config } from '../config.ts';
 import { all, get, now, run, tx } from '../db.ts';
 import { assertEmojis, markEmojisSent, enqueue, getConfig, logReview, reviewContext, screen, warnAuthor, type ReviewResult } from '../moderation.ts';
 import { postEmojiFiles } from '../post-markdown.ts';
-import { type PostDTO, assertCanInteract, boardRole, extractTags, hydrate, normalizeTag, notify, postById, postSelect, publicPost, publishEffects, REACTIONS, unnotify, canViewBoard, visibleTo } from '../serialize.ts';
+import { type PostDTO, assertCanInteract, boardRole, extractTags, hydrate, normalizeTag, notify, postById, postSelect, publicPost, publishEffects, REACTIONS, unnotify, canViewBoard, canViewChannel, onHome, publicPlace, visibleTo } from '../serialize.ts';
 import { consumeDraftUploads, holdDraftUploads, MAX_POST_IMAGES, MAX_REVIEW_IMAGE_BYTES, siteUploadUrl, warmThumbs, type UploadSnapshots } from '../site-uploads.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
 import { grantForLike, revokeForPost } from '../levels.ts';
@@ -27,6 +27,10 @@ const createSchema = z.object({
   /** 视频 id（videos.ts）。一条帖子一个视频，不能和图片一起发 */
   video: z.string().regex(/^[\w-]{16}$/, '视频无效').nullish(),
   boardSlug: z.string().nullish(),
+  /** 吧里的论坛频道；不填是默认的「帖子」区 */
+  channelId: z.number().int().positive().nullish(),
+  /** false：不上首页（只在吧里、个人主页里能看到） */
+  home: z.boolean().default(true),
   parentId: z.number().int().positive().nullish(),
   quoteOfId: z.number().int().positive().optional(),
   tags: z.array(z.string().max(30)).max(5, '最多 5 个标签').default([]),
@@ -115,17 +119,37 @@ async function writePost(user: { id: number; role: string }, raw: unknown, botBo
   assertEmojis(emojis);
 
   let boardId: number | null = botBoard?.id ?? null;
-  let parent: { id: number; author_id: number; root_id: number | null; board_id: number | null } | undefined;
+  let channelId: number | null = null;
+  let parent: { id: number; author_id: number; root_id: number | null; board_id: number | null; channel_id: number | null } | undefined;
   if (body.parentId) {
     const target = resolveTarget(body.parentId, user.id);
     assertCanInteract(user.id, target.author_id);
-    parent = get('SELECT id, author_id, root_id, board_id FROM posts WHERE id = $id', { id: target.id }) as typeof parent;
+    parent = get('SELECT id, author_id, root_id, board_id, channel_id FROM posts WHERE id = $id', { id: target.id }) as typeof parent;
     boardId = parent!.board_id;
+    // 回复跟着楼主的频道走：私密频道里的回复也只有频道里的人能看到
+    channelId = parent!.channel_id;
   } else if (body.boardSlug) {
     const b = get<{ id: number }>('SELECT id FROM boards WHERE slug = $s', { s: body.boardSlug });
     if (!b || !canViewBoard(b.id, user)) throw new HttpError(404, '吧不存在');
     boardId = b.id;
+    if (body.channelId) {
+      const c = get<{ id: number; kind: string; locked: number }>(
+        'SELECT id, kind, locked FROM board_channels WHERE id = $c AND board_id = $b', { c: body.channelId, b: b.id },
+      );
+      if (!c || !canViewChannel(c.id, user)) throw new HttpError(404, '频道不存在');
+      if (c.kind !== 'forum') throw new HttpError(400, '文字频道里不能发帖，直接发消息就行');
+      if (c.locked && !boardRole(b.id, user)) throw new HttpError(403, '这个频道只有吧主和吧务能发帖');
+      channelId = c.id;
+    }
+  } else if (body.channelId) {
+    throw new HttpError(400, '频道要和吧一起选');
   }
+
+  const privatePlace = !!boardId && !!get(
+    `SELECT 1 FROM boards b WHERE b.id = $b AND (b.visibility = 'private'
+       OR EXISTS (SELECT 1 FROM board_channels c WHERE c.id = $ch AND c.private = 1))`,
+    { b: boardId, ch: channelId },
+  );
 
   // 开启审核时先审再发：通过才公开；不通过就不发布，并警告作者。审核接口太慢或出错时先存为 pending 交给后台
   const moderation = botBoard?.reviewed ? { ...getConfig(), enabled: false } : getConfig();
@@ -158,11 +182,14 @@ async function writePost(user: { id: number; role: string }, raw: unknown, botBo
     if (body.quoteOfId !== undefined && !quote) throw new HttpError(404, '原帖不可引用');
     if (quote) assertCanInteract(user.id, get<{ author_id: number }>('SELECT author_id FROM posts WHERE id = $id', { id: quote.id })!.author_id);
     const { lastId } = run(
-      `INSERT INTO posts (author_id, board_id, parent_id, root_id, content, images, video, status, last_activity_at, created_at)
-       VALUES ($a, $b, $parent, $root, $c, $img, $video, $status, $t, $t)`,
+      `INSERT INTO posts (author_id, board_id, channel_id, home, parent_id, root_id, content, images, video, status, last_activity_at, created_at)
+       VALUES ($a, $b, $ch, $home, $parent, $root, $c, $img, $video, $status, $t, $t)`,
       {
         a: user.id,
         b: boardId,
+        ch: channelId,
+        // 私密吧、私密频道里的帖子永远不上首页（以后频道改成公开也不会一下子涌上首页）
+        home: body.home && !privatePlace ? 1 : 0,
         parent: parent?.id ?? null,
         root: parent ? (parent.root_id ?? parent.id) : null,
         c: content,
@@ -256,7 +283,7 @@ export async function postRoutes(app: FastifyInstance) {
     } else {
       const rows = all(
         `${postSelect()}
-         WHERE p.parent_id IS NULL AND p.deleted = 0
+         WHERE p.parent_id IS NULL AND p.deleted = 0 AND ${onHome('p')}
            AND ($cursor IS NULL OR p.id < $cursor)
            ${
              tab === 'following'
@@ -495,8 +522,8 @@ export async function postRoutes(app: FastifyInstance) {
     const user = me(req);
     const target = resolveTarget(Number((req.params as { id: string }).id), user.id);
     assertCanInteract(user.id, target.author_id);
-    if (target.board_id && get("SELECT 1 FROM boards WHERE id = $b AND visibility = 'private'", { b: target.board_id })) {
-      throw new HttpError(400, '私密吧里的帖子不能转发');
+    if (target.board_id && get(`SELECT 1 FROM posts p WHERE p.id = $id AND NOT ${publicPlace('p')}`, { id: target.id })) {
+      throw new HttpError(400, '私密吧、私密频道里的帖子不能转发');
     }
     tx(() => {
       if (get('SELECT 1 FROM posts WHERE repost_of = $p AND author_id = $u', { p: target.id, u: user.id })) return;
@@ -605,8 +632,8 @@ export async function postRoutes(app: FastifyInstance) {
   const MAX_PINNED = 3;
   const pinTarget = (req: { params: unknown }, user: { id: number; role: string }) => {
     const id = Number((req.params as { id: string }).id);
-    const p = get<{ id: number; board_id: number | null; parent_id: number | null; repost_of: number | null; deleted: number; status: string; pinned_at: number | null }>(
-      'SELECT id, board_id, parent_id, repost_of, deleted, status, pinned_at FROM posts WHERE id = $id',
+    const p = get<{ id: number; board_id: number | null; channel_id: number | null; parent_id: number | null; repost_of: number | null; deleted: number; status: string; pinned_at: number | null }>(
+      'SELECT id, board_id, channel_id, parent_id, repost_of, deleted, status, pinned_at FROM posts WHERE id = $id',
       { id },
     );
     if (!p || p.deleted || p.status !== 'ok') throw new HttpError(404, '帖子不存在');
@@ -614,12 +641,31 @@ export async function postRoutes(app: FastifyInstance) {
     if (!boardRole(p.board_id, user)) throw new HttpError(403, '只有吧主和吧务可以置顶');
     return p;
   };
+  /** 作者改主意：这条帖子上不上首页。私密吧、私密频道里的帖子不能上 */
+  app.put('/posts/:id/home', async (req) => {
+    const user = me(req);
+    const { home } = parse(z.object({ home: z.boolean() }), req.body);
+    const p = get<{ id: number; author_id: number; parent_id: number | null; repost_of: number | null; deleted: number; public: number }>(
+      `SELECT p.id, p.author_id, p.parent_id, p.repost_of, p.deleted, ${publicPlace('p')} AS public FROM posts p WHERE p.id = $id`,
+      { id: Number((req.params as { id: string }).id) },
+    );
+    if (!p || p.deleted || p.author_id !== user.id) throw new HttpError(404, '帖子不存在');
+    if (p.parent_id || p.repost_of) throw new HttpError(400, '只有主楼可以设置');
+    if (home && !p.public) throw new HttpError(400, '私密吧、私密频道里的帖子不会上首页');
+    run('UPDATE posts SET home = $h WHERE id = $id', { h: home ? 1 : 0, id: p.id });
+    return { ok: true, home };
+  });
+
   app.post('/posts/:id/pin', async (req) => {
     const user = me(req);
     const p = pinTarget(req, user);
     if (!p.pinned_at) {
-      const n = get<{ n: number }>('SELECT COUNT(*) AS n FROM posts WHERE board_id = $b AND pinned_at IS NOT NULL', { b: p.board_id })!.n;
-      if (n >= MAX_PINNED) throw new HttpError(400, `每个吧最多置顶 ${MAX_PINNED} 条，先取消一条吧`);
+      // 每个频道（含默认的帖子区）各自算
+      const n = get<{ n: number }>(
+        'SELECT COUNT(*) AS n FROM posts WHERE board_id = $b AND channel_id IS $ch AND pinned_at IS NOT NULL AND deleted = 0',
+        { b: p.board_id, ch: p.channel_id },
+      )!.n;
+      if (n >= MAX_PINNED) throw new HttpError(400, `每个频道最多置顶 ${MAX_PINNED} 条，先取消一条吧`);
       run('UPDATE posts SET pinned_at = $t WHERE id = $id', { t: now(), id: p.id });
     }
     return { ok: true };

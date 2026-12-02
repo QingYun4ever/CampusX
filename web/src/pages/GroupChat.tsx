@@ -5,7 +5,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Camera, Check, Clock, Copy, Crown, Flag, ImagePlus, Lock, LogOut, Minus, Plus, Search, Send, Settings, ShieldAlert, Trash2, Undo2, Users, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Camera, Check, Clock, Copy, Crown, Flag, ImagePlus, Lock, LogOut, Minus, Plus, Search, Send, Settings, ShieldAlert, ShieldCheck, Trash2, Undo2, Users, X } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { ImageCropper } from '../components/ImageCropper';
 import { ReportDialog } from '../components/Safety';
@@ -103,7 +103,8 @@ export function GroupStart({ onClose }: { onClose: () => void }) {
           <>
             <Field label="群名" autoFocus maxLength={30} counter value={name} onChange={setName} placeholder="比如：高三二班小群" />
             <Field label="入群密码（可不填）" maxLength={32} value={password} onChange={setPassword} hint="4–32 位；不填的话，知道群号就能进" />
-            <p className="muted small">群不会出现在搜索和任何公开列表里。建好后把群号和密码发给要拉进来的同学就行。</p>
+            <PrivacyNote />
+            <p className="muted small">建好后把群号和密码发给要拉进来的同学就行。</p>
             <button className="btn btn-primary" disabled={busy || !name.trim() || (!!password && password.length < 4)} onClick={create}>
               建群
             </button>
@@ -125,6 +126,24 @@ export function GroupStart({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </Modal>
+  );
+}
+
+/** 群聊的私密性：建群时高亮提示 */
+function PrivacyNote() {
+  return (
+    <div className="group-privacy" role="note">
+      <div className="group-privacy-head">
+        <ShieldCheck size={18} />
+        <b>私密群聊</b>
+      </div>
+      <ul>
+        <li><b>不做内容审核</b>：群里的消息不会发给任何审核模型，管理后台也没有查看群聊的入口。</li>
+        <li><b>加密存储</b>：文字和图片加密后才保存，数据库或备份被拿走也看不到内容。</li>
+        <li><b>不公开</b>：群不出现在搜索和任何列表里，只有成员能看到消息。</li>
+      </ul>
+      <p>密钥由服务器保管，不是端到端加密。有人举报某条消息时，那一条会附在举报里给管理员看。</p>
+    </div>
   );
 }
 
@@ -169,6 +188,7 @@ function JoinCard({ id, onJoined }: { id: number; onJoined: () => void }) {
             群号 {p.id} · {p.memberCount} 人{p.hasPassword && ' · 需要密码'}
           </span>
           {p.about && <p className="group-about">{p.about}</p>}
+          <span className="group-privacy-chip"><ShieldCheck size={14} />私密群聊 · 加密存储 · 不审核</span>
           {p.banned ? (
             <p className="muted">你被群主移出了这个群，不能再加入。</p>
           ) : (

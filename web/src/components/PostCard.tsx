@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSP
 import { NameText, ProTags } from './ProName';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart2, Bookmark, ChevronDown, Flag, Heart, Link2, Megaphone, MessageCircle, MoreHorizontal, Pin, PinOff, Quote, Repeat2, SmilePlus, Trash2, TrendingUp, UserX } from 'lucide-react';
+import { BarChart2, Bookmark, ChevronDown, EyeOff, Flag, Hash, Heart, House, Link2, Megaphone, MessageCircle, MoreHorizontal, Pin, PinOff, Quote, Repeat2, SmilePlus, Trash2, TrendingUp, UserX } from 'lucide-react';
 import { api, thumb, QUICK_REACTIONS, REACTIONS, WEB_ORIGIN, type Post, type Reaction, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { fullTime, timeAgo } from '../lib/format';
@@ -638,6 +638,9 @@ function PostMenu({ post, onDeleted }: { post: Post; onDeleted?: () => void }) {
   // 全站置顶：管理员，公开的主帖
   const canSitePin = admin && !post.parentId && !post.repostOf && post.canQuote && !post.deleted;
   const canDelete = mine || mod;
+  // 作者可以改上不上首页（私密吧、私密频道里的帖子本来就不上，不给开关）
+  const privatePlace = !!post.board && (post.channel?.private || !post.canQuote);
+  const canHome = mine && post.home !== undefined && !post.parentId && !post.repostOf && !post.deleted && !privatePlace;
   const del = async () => {
     setOpen(false);
     if (!confirm('删除这条帖子？删除后不能恢复。')) return;
@@ -655,6 +658,16 @@ function PostMenu({ post, onDeleted }: { post: Post; onDeleted?: () => void }) {
     try {
       await api(`/posts/${post.id}/pin`, { method: post.pinned ? 'DELETE' : 'POST' });
       toast(post.pinned ? '已取消置顶' : '已置顶');
+      qc.invalidateQueries();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+  const toggleHome = async () => {
+    setOpen(false);
+    try {
+      await api(`/posts/${post.id}/home`, { method: 'PUT', body: { home: !post.home } });
+      toast(post.home ? '这条帖子不会再出现在首页了' : '这条帖子会出现在首页');
       qc.invalidateQueries();
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -689,7 +702,12 @@ function PostMenu({ post, onDeleted }: { post: Post; onDeleted?: () => void }) {
               <Megaphone size={18} /> {post.sitePin ? '取消全站置顶' : '全站置顶（每人看到一次）'}
             </button>
           )}
-          {canBoost && (
+          {canHome && (
+            <button onClick={toggleHome} role="menuitem">
+              {post.home ? <EyeOff size={18} /> : <House size={18} />} {post.home ? '不在首页显示' : '在首页显示'}
+            </button>
+          )}
+          {canBoost && post.home !== false && (
             <button onClick={() => { setOpen(false); setBoosting(true); }} role="menuitem">
               <TrendingUp size={18} /> {mine ? '推流' : '帮 TA 推流'}
             </button>
@@ -766,6 +784,7 @@ function SubLine({ post, opId, floor, hideReplyTo }: { post: Post; opId?: number
         </span>
       )}
       {board && <BoardChip board={post.board} />}
+      {board && post.channel && <ChannelTag slug={board.slug} channel={post.channel} />}
       {post.author.level && <LevelBadge {...post.author.level} board={post.board?.name} compact />}
       {isOp && <span className="tag op">楼主</span>}
       <BoardRoleTags author={post.author} />
@@ -798,6 +817,16 @@ export function BoardChip({ board }: { board: Post['board'] }) {
     <Link to={`/b/${board.slug}`} className="board-chip" onClick={(e) => e.stopPropagation()}>
       <i style={{ background: toneFor(board.slug) }} />
       {board.name}吧
+    </Link>
+  );
+}
+
+/** 吧名后面的频道名，点了去吧里的这个频道 */
+function ChannelTag({ slug, channel }: { slug: string; channel: NonNullable<Post['channel']> }) {
+  return (
+    <Link to={`/b/${slug}?c=${channel.id}`} className="channel-tag" onClick={(e) => e.stopPropagation()}>
+      <Hash size={12} aria-hidden />
+      {channel.name}
     </Link>
   );
 }
@@ -962,6 +991,7 @@ export function PostMain({ post: item, onDeleted }: { post: Post; onDeleted?: ()
       {!post.parentId && post.board && (
         <div style={{ marginTop: 10 }}>
           <BoardChip board={post.board} />
+          {post.channel && <ChannelTag slug={post.board.slug} channel={post.channel} />}
         </div>
       )}
       {post.content && <RichText text={post.content} />}

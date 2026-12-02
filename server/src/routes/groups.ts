@@ -11,6 +11,7 @@
  * - 审核：开了 AI 审核时，群名 / 简介 / 头像改之前先审；群消息先发出去再在后台审，不通过就撤回并给发的人记警告
  * - 拉人：成员可以把同学直接拉进群（双方没拉黑）；被群主移出的只有群主能拉回来；自己退群的别人不能再拉，只能自己用群号回来
  */
+import { openGroupFile, openGroupText, sealGroupFile, sealGroupText, encryptLegacyGroupData } from '../chat-crypto.ts';
 import { randomBytes, randomInt } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -116,7 +117,7 @@ function systemMessage(groupId: number, actorId: number, content: string) {
   const t = now();
   const { lastId } = run(
     `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'system', $c, $t)`,
-    { g: groupId, u: actorId, c: content, t },
+    { g: groupId, u: actorId, c: sealGroupText(groupId, content), t },
   );
   run('UPDATE chat_groups SET last_message_at = $t WHERE id = $g', { g: groupId, t });
   return lastId;
@@ -165,7 +166,7 @@ function message(r: Row, meId: number, images: Map<number, string[]>) {
     id: r.m_id as number,
     kind: r.kind as 'text' | 'system',
     sender: r.sender_id ? userPublic(r) : null,
-    content: deleted || blocked ? '' : (r.content as string),
+    content: deleted || blocked ? '' : openGroupText(r.m_group as number, r.content as string),
     deleted,
     blocked,
     createdAt: r.m_created_at as number,
@@ -173,7 +174,7 @@ function message(r: Row, meId: number, images: Map<number, string[]>) {
 }
 
 const MESSAGE_SELECT = `
-  SELECT m.id AS m_id, m.kind, m.sender_id, m.content, m.deleted, m.review, m.created_at AS m_created_at, ${USER_COLS},
+  SELECT m.id AS m_id, m.group_id AS m_group, m.kind, m.sender_id, m.content, m.deleted, m.review, m.created_at AS m_created_at, ${USER_COLS},
     EXISTS(SELECT 1 FROM blocks b WHERE b.blocker_id = $me AND b.blocked_id = m.sender_id) AS blocked
   FROM chat_group_messages m LEFT JOIN users u ON u.id = m.sender_id`;
 
@@ -189,6 +190,11 @@ function groupInfo(g: GroupRow, meId: number) {
     ownerId: g.owner_id,
     createdAt: g.created_at,
   };
+}
+
+/** 启动后把以前的明文群聊加密掉 */
+export function startGroupEncryption() {
+  setTimeout(() => void encryptLegacyGroupData(groupUploads).catch((e) => console.error('[群聊加密] 失败', e)), 5_000).unref();
 }
 
 export async function groupRoutes(app: FastifyInstance) {
@@ -222,7 +228,7 @@ export async function groupRoutes(app: FastifyInstance) {
             id: r.last_id as number,
             kind: r.last_kind as string,
             senderName: (r.last_sender as string | null) ?? '',
-            content: r.last_deleted ? '' : r.last_blocked ? '' : (r.last_content as string),
+            content: r.last_deleted ? '' : r.last_blocked ? '' : openGroupText(r.id as number, r.last_content as string),
             deleted: !!r.last_deleted,
             moderated: r.last_review === 2,
             blocked: !!r.last_blocked,
@@ -431,7 +437,8 @@ export async function groupRoutes(app: FastifyInstance) {
           const handle = await fs.open(path.join(groupUploads, filename), 'wx', 0o600);
           filenames.push(filename);
           try {
-            await handle.writeFile(buffer);
+            // 加密后再落盘（chat-crypto.ts）
+            await handle.writeFile(sealGroupFile(filename, buffer));
           } finally {
             await handle.close();
           }
@@ -454,7 +461,7 @@ export async function groupRoutes(app: FastifyInstance) {
         const t = now();
         const mid = Number(run(
           `INSERT INTO chat_group_messages (group_id, sender_id, kind, content, created_at) VALUES ($g, $u, 'text', $c, $t)`,
-          { g: g.id, u: user.id, c: content, t },
+          { g: g.id, u: user.id, c: sealGroupText(g.id, content), t },
         ).lastId);
         filenames.forEach((filename, position) =>
           run('INSERT INTO chat_group_message_images (message_id, position, filename) VALUES ($id, $p, $f)', { id: mid, p: position, f: filename }),
@@ -491,11 +498,12 @@ export async function groupRoutes(app: FastifyInstance) {
     const image = visible();
     const ext = image && imageExt(image.filename);
     if (!image || !ext) throw imageMissing();
-    const buffer = await fs.readFile(path.join(groupUploads, image.filename)).catch((err: NodeJS.ErrnoException) => {
+    const stored = await fs.readFile(path.join(groupUploads, image.filename)).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') throw imageMissing();
       throw err;
     });
-    if (!hasImageSignature(buffer, ext) || visible()?.filename !== image.filename) throw imageMissing();
+    const buffer = openGroupFile(image.filename, stored);
+    if (!buffer || !hasImageSignature(buffer, ext) || visible()?.filename !== image.filename) throw imageMissing();
     reply.header('X-Content-Type-Options', 'nosniff');
     return reply.type(imageTypes[ext]).send(buffer);
   });

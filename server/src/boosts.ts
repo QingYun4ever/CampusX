@@ -25,7 +25,8 @@ type BoostRow = { id: number; post_id: number; buyer_id: number; reach: number; 
 const boostRef = (id: number, createdAt: number) => `${id}@${createdAt}`;
 
 /** 推流对象：公开、没删、是主帖不是转发 */
-const BOOSTABLE = (alias: string) => `${publicPost(alias)} AND ${alias}.parent_id IS NULL AND ${alias}.repost_of IS NULL`;
+/** 作者选了不上首页的帖子也不能推流（推流就是推上别人的首页） */
+const BOOSTABLE = (alias: string) => `${publicPost(alias)} AND ${alias}.home = 1 AND ${alias}.parent_id IS NULL AND ${alias}.repost_of IS NULL`;
 
 export function boostPost(buyerId: number, postId: number, amount: number) {
   if (!(BOOST.amounts as readonly number[]).includes(amount)) throw new HttpError(400, '推流数量无效');
@@ -35,7 +36,7 @@ export function boostPost(buyerId: number, postId: number, amount: number) {
      WHERE p.id = $id AND ${BOOSTABLE('p')}`,
     { id: postId },
   );
-  if (!p) throw new HttpError(400, '只能推流公开的主帖（不在私密吧里，不是回复）');
+  if (!p) throw new HttpError(400, '只能推流公开的主帖（不在私密吧、私密频道里，不是回复，也没有选不上首页）');
   if (p.role === 'bot') throw new HttpError(400, 'AI 助手的帖子不能推流');
   if (t - p.created_at > BOOST.maxPostAgeDays * 86_400_000) throw new HttpError(400, `只能推流 ${BOOST.maxPostAgeDays} 天内发的帖子`);
   const buyer = get<{ created_at: number }>('SELECT created_at FROM users WHERE id = $u', { u: buyerId });

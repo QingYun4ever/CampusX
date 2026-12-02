@@ -3,7 +3,15 @@ import type { Post, QuotePreview } from '../lib/api';
 import { Composer } from './Composer';
 import { Modal, useModalClose } from './ui';
 
-export type ComposeOpts = { boardSlug?: string; /** 预先填好的正文，比如活动话题 */ text?: string } & (
+export type ComposeOpts = {
+  boardSlug?: string;
+  /** 吧里的论坛频道 */
+  channel?: { id: number; name: string } | null;
+  /** 在私密吧、私密频道里发：不显示「上首页」开关 */
+  privatePlace?: boolean;
+  /** 预先填好的正文，比如活动话题 */
+  text?: string;
+} & (
   | { replyTo?: Post; quoteOf?: never }
   | { quoteOf: QuotePreview; replyTo?: never }
 );
