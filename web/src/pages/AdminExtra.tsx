@@ -3,8 +3,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CloudUpload, Download, HardDrive, KeyRound, RotateCcw, Trash2 } from 'lucide-react';
-import { Avatar, Empty, Field, Modal, PostSkeleton, Switch, toast } from '../components/ui';
-import { api } from '../lib/api';
+import { Avatar, Field, Modal, PostSkeleton, Switch, toast, useModalClose, useModalLeaving } from '../components/ui';
+import { api, API_BASE } from '../lib/api';
 import { fullTime, timeAgo } from '../lib/format';
 import './admin-extra.css';
 
@@ -12,6 +12,18 @@ type Head = (right?: ReactNode) => ReactNode;
 
 const size = (n: number) =>
   n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(2)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+
+function AdminLoadError({ error, fetching, retry }: { error: Error; fetching: boolean; retry: () => void }) {
+  return (
+    <div className="admin-card admin-load-error">
+      <div role="alert">
+        <div className="name">加载失败</div>
+        <div className="muted small">{error.message}</div>
+      </div>
+      <button className="btn btn-outline sm" disabled={fetching} onClick={() => retry()}>{fetching ? '正在重试…' : '重试'}</button>
+    </div>
+  );
+}
 
 /* ---------------- 备份 ---------------- */
 
@@ -31,9 +43,16 @@ interface BackupOverview {
   local: { name: string; size: number; createdAt: number; hasKey: boolean; images: number; kind: 'normal' | 'prerestore' }[];
   key: { fingerprint: string; source: 'env' | 'file' | string };
   lastRestore: { source: string; by: string; preparedAt: number; appliedAt: number; savedAs: string | null } | null;
+  pendingRestore?: { source: string; by: string; preparedAt: number } | null;
 }
 
 type RestoreTarget = { type: 'local' | 'remote'; name: string; label: string };
+type RestoreResult = { ok: true; users: number; restartScheduled: boolean; serverStartedAt: number };
+type RestoreFlow = { target: RestoreTarget } & (
+  | { status: 'confirm' | 'submitting' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; result: RestoreResult }
+);
 
 export function BackupAdminPage({ head }: { head: Head }) {
   const qc = useQueryClient();
@@ -44,17 +63,41 @@ export function BackupAdminPage({ head }: { head: Head }) {
   });
   const [f, setF] = useState<BackupSettings | null>(null);
   const [busy, setBusy] = useState(false);
-  const [restore, setRestore] = useState<RestoreTarget | null>(null);
+  const [restore, setRestore] = useState<RestoreFlow | null>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
   useEffect(() => {
     if (q.data && !f) setF(q.data.settings);
   }, [q.data, f]);
   const refresh = () => qc.invalidateQueries({ queryKey: ['admin-backups'] });
 
-  if (q.isPending || !f) return <>{head()}<PostSkeleton n={2} /></>;
-  if (q.isError) return <>{head()}<Empty title="加载失败">{(q.error as Error).message}</Empty></>;
+  const loadError = q.isError && <AdminLoadError error={q.error} fetching={q.isFetching} retry={q.refetch} />;
+  if (!q.data || !f) return <>{head()}{loadError || <PostSkeleton n={2} />}</>;
   const d = q.data;
   const changed = JSON.stringify(f) !== JSON.stringify(d.settings);
+
+  const restoreLocked = !!d.pendingRestore || restore?.status === 'submitting' || restore?.status === 'ready';
+  const openRestore = (target: RestoreTarget) => {
+    if (restoreLocked) return;
+    setRestore({ target, status: 'confirm' });
+    setRestoreOpen(true);
+  };
+  const submitRestore = async (password: string, key: string) => {
+    if (!restore || restoreLocked) return;
+    const { target } = restore;
+    setRestore({ target, status: 'submitting' });
+    try {
+      const result = await api<RestoreResult>('/admin/backups/restore', {
+        body: { type: target.type, name: target.name, password, key: key.trim() || undefined },
+      });
+      setRestore({ target, status: 'ready', result });
+      toast(`备份检查通过（${result.users} 个用户），${result.restartScheduled ? '正在等待服务器重启' : '需要手动重启服务器'}`);
+    } catch (e) {
+      const message = (e as Error).message;
+      setRestore({ target, status: 'error', message });
+      toast(message, 'error');
+    }
+  };
 
   const runNow = async () => {
     setBusy(true);
@@ -111,6 +154,22 @@ export function BackupAdminPage({ head }: { head: Head }) {
         </button>,
       )}
       <div className="admin-form">
+        {loadError}
+        {restore && restore.status !== 'confirm' && (
+          <div className="admin-card setting-row">
+            <div>
+              <div className="name">恢复备份</div>
+              <div className="muted small">{restore.target.label}</div>
+            </div>
+            <button className="btn btn-outline sm" onClick={() => setRestoreOpen(true)}>查看恢复状态</button>
+          </div>
+        )}
+        {d.pendingRestore && restore?.status !== 'ready' && (
+          <div className="admin-card" role="status">
+            <div className="name">备份已准备，等待服务器重启</div>
+            <div className="muted small">{d.pendingRestore.source} · {fullTime(d.pendingRestore.preparedAt)}。若服务未自动重启，请手动重启。</div>
+          </div>
+        )}
         <div className="admin-card">
           <div className="name">上次备份</div>
           {s.lastRunAt ? (
@@ -196,7 +255,7 @@ export function BackupAdminPage({ head }: { head: Head }) {
                     <div className="mono small">{b.key.split('/').pop()}</div>
                     <div className="muted small">{fullTime(b.createdAt)} · {size(b.size)}</div>
                   </div>
-                  <button className="btn btn-outline sm" onClick={() => setRestore({ type: 'remote', name: b.key, label: `对象存储里 ${fullTime(b.createdAt)} 的备份` })}>
+                  <button className="btn btn-outline sm" disabled={restoreLocked} onClick={() => openRestore({ type: 'remote', name: b.key, label: `对象存储里 ${fullTime(b.createdAt)} 的备份` })}>
                     <RotateCcw size={14} /> 恢复
                   </button>
                   <button className="icon-btn" aria-label="删除" onClick={() => void delRemote(b.key)}><Trash2 size={16} /></button>
@@ -222,7 +281,7 @@ export function BackupAdminPage({ head }: { head: Head }) {
                     </div>
                     <div className="muted small">{fullTime(b.createdAt)} · {size(b.size)}{b.images ? ` · 私信图片 ${b.images} 张` : ''}</div>
                   </div>
-                  <button className="btn btn-outline sm" onClick={() => setRestore({ type: 'local', name: b.name, label: `本机 ${fullTime(b.createdAt)} 的备份` })}>
+                  <button className="btn btn-outline sm" disabled={restoreLocked} onClick={() => openRestore({ type: 'local', name: b.name, label: `本机 ${fullTime(b.createdAt)} 的备份` })}>
                     <RotateCcw size={14} /> 恢复
                   </button>
                   <button className="icon-btn" aria-label="删除" onClick={() => void delLocal(b.name)}><Trash2 size={16} /></button>
@@ -232,7 +291,7 @@ export function BackupAdminPage({ head }: { head: Head }) {
           )}
         </div>
       </div>
-      {restore && <RestoreModal target={restore} onClose={() => setRestore(null)} />}
+      {restore && restoreOpen && <RestoreModal flow={restore} onSubmit={submitRestore} onClose={() => setRestoreOpen(false)} />}
       {showKey && <KeyModal onClose={() => setShowKey(false)} />}
     </>
   );
@@ -281,59 +340,123 @@ function KeyModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function RestoreModal({ target, onClose }: { target: RestoreTarget; onClose: () => void }) {
+function RestoreModal({ flow, onSubmit, onClose }: {
+  flow: RestoreFlow;
+  onSubmit: (password: string, key: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { target } = flow;
   const [pw, setPw] = useState('');
   const [key, setKey] = useState('');
   const [confirmText, setConfirmText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const go = async () => {
-    setBusy(true);
-    try {
-      const r = await api<{ ok: boolean; users: number }>('/admin/backups/restore', {
-        body: { type: target.type, name: target.name, password: pw, key: key.trim() || undefined },
-      });
-      setDone(true);
-      toast(`备份检查通过（${r.users} 个用户），服务器正在重启`);
-      // 等服务重启回来
-      const started = Date.now();
-      const wait = async () => {
-        try {
-          await api('/admin/backups');
-          location.reload();
-        } catch {
-          if (Date.now() - started < 120_000) setTimeout(wait, 2000);
-        }
-      };
-      setTimeout(wait, 4000);
-    } catch (e) {
-      toast((e as Error).message, 'error');
-      setBusy(false);
-    }
-  };
   return (
-    <Modal title="恢复备份" onClose={busy ? () => {} : onClose}>
+    <Modal title="恢复备份" onClose={onClose}>
       <div className="admin-form backup-modal">
-        {done ? (
-          <p>正在重启并换上备份的数据库，好了以后页面会自动刷新。一般十几秒。</p>
+        {flow.status === 'ready' ? (
+          <RestoreStatus result={flow.result} />
+        ) : flow.status === 'submitting' ? (
+          <>
+            <p role="status">正在下载和检查{target.label}…</p>
+            <p className="muted small">关闭不会取消恢复。可以在备份页重新打开查看状态。</p>
+          </>
         ) : (
           <>
             <p>
-              要用 <b>{target.label}</b> 替换现在的数据库。备份之后发的帖子、私信、注册的账号都会<b>消失</b>，所有人要等服务器重启（十几秒）。
+              要用 <b>{target.label}</b> 替换现在的数据库。备份之后发的帖子、私信、注册的账号都会<b>消失</b>，恢复需要重启服务器。
             </p>
             <p className="muted small">现在的数据库会先存一份「恢复前」，恢复错了可以再恢复回来。</p>
+            {flow.status === 'error' && <p className="backup-err" role="alert">{flow.message}</p>}
             <Field label="你的登录密码" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
             {target.type === 'remote' && (
               <Field label="备份密钥（选填）" value={key} onChange={setKey} hint="备份是用别的密钥加密的（比如换了服务器）才需要填" />
             )}
             <Field label="输入「恢复」确认" value={confirmText} onChange={setConfirmText} />
-            <button className="btn btn-primary danger-fill" disabled={!pw || confirmText.trim() !== '恢复' || busy} onClick={go}>
-              {busy ? '正在下载和检查…' : '恢复并重启'}
+            <button className="btn btn-primary danger-fill" disabled={!pw || confirmText.trim() !== '恢复'} onClick={() => {
+              setConfirmText('');
+              void onSubmit(pw, key);
+            }}>
+              确认恢复
             </button>
           </>
         )}
       </div>
     </Modal>
+  );
+}
+
+function RestoreStatus({ result }: { result: RestoreResult }) {
+  const close = useModalClose();
+  const leaving = useModalLeaving();
+  const [check, setCheck] = useState<'idle' | 'checking' | 'timedOut'>(result.restartScheduled ? 'checking' : 'idle');
+
+  useEffect(() => {
+    if (check !== 'checking' || leaving) return;
+    let stopped = false;
+    let probe: AbortController | undefined;
+    let probeTimeout: number | undefined;
+    let nextCheck: number | undefined;
+    const stop = () => {
+      stopped = true;
+      probe?.abort();
+      window.clearTimeout(probeTimeout);
+      window.clearTimeout(nextCheck);
+    };
+    const deadline = window.setTimeout(() => {
+      stop();
+      setCheck('timedOut');
+    }, 120_000);
+
+    const poll = async () => {
+      const current = new AbortController();
+      probe = current;
+      probeTimeout = window.setTimeout(() => current.abort(), 8000);
+      let restarted = false;
+      try {
+        const response = await fetch(`${API_BASE}/api/health`, {
+          cache: 'no-store',
+          credentials: 'omit',
+          signal: current.signal,
+        });
+        if (response.ok) {
+          const health = await response.json();
+          restarted = !current.signal.aborted && Number.isFinite(health?.serverStartedAt) && health.serverStartedAt !== result.serverStartedAt;
+        }
+      } catch {
+        // 重启期间服务器可能暂时无法连接。
+      } finally {
+        window.clearTimeout(probeTimeout);
+        current.abort();
+        probe = undefined;
+      }
+      if (stopped) return;
+      if (restarted) {
+        window.clearTimeout(deadline);
+        location.reload();
+      } else {
+        nextCheck = window.setTimeout(poll, 2000);
+      }
+    };
+    void poll();
+
+    return () => {
+      window.clearTimeout(deadline);
+      stop();
+    };
+  }, [check, leaving, result.serverStartedAt]);
+
+  return (
+    <>
+      <p>备份检查通过（{result.users} 个用户），已准备恢复。</p>
+      {!result.restartScheduled && <p>需要手动重启服务器才会应用备份。重启后可以重新检查。</p>}
+      {check === 'checking' && <p role="status">正在等待服务器重启。检测到重启后，页面会自动刷新。</p>}
+      {check === 'timedOut' && (
+        <p className="backup-err" role="alert">两分钟内未检测到服务器重启。请检查服务器状态，必要时手动重启，然后重新检查。</p>
+      )}
+      <div className="row-btns">
+        {check !== 'checking' && <button className="btn btn-primary" onClick={() => setCheck('checking')}>重新检查</button>}
+        <button className="btn btn-outline" onClick={close}>关闭</button>
+      </div>
+    </>
   );
 }
 
@@ -353,8 +476,8 @@ export function ProAdminPage({ head }: { head: Head }) {
   useEffect(() => {
     if (q.data && !f) setF(q.data.config);
   }, [q.data, f]);
-  if (q.isPending || !f) return <>{head()}<PostSkeleton n={2} /></>;
-  if (q.isError) return <>{head()}<Empty title="加载失败">{(q.error as Error).message}</Empty></>;
+  const loadError = q.isError && <AdminLoadError error={q.error} fetching={q.isFetching} retry={q.refetch} />;
+  if (!q.data || !f) return <>{head()}{loadError || <PostSkeleton n={2} />}</>;
   const save = async () => {
     setBusy(true);
     try {
@@ -395,6 +518,7 @@ export function ProAdminPage({ head }: { head: Head }) {
     <>
       {head()}
       <div className="admin-form">
+        {loadError}
         <div className="admin-card setting-row">
           <div>
             <div className="name">开放购买</div>
@@ -466,8 +590,8 @@ export function BotsAdminPage({ head }: { head: Head }) {
   useEffect(() => {
     if (q.data && !f) setF(q.data.config);
   }, [q.data, f]);
-  if (q.isPending || !f) return <>{head()}<PostSkeleton n={2} /></>;
-  if (q.isError) return <>{head()}<Empty title="加载失败">{(q.error as Error).message}</Empty></>;
+  const loadError = q.isError && <AdminLoadError error={q.error} fetching={q.isFetching} retry={q.refetch} />;
+  if (!q.data || !f) return <>{head()}{loadError || <PostSkeleton n={2} />}</>;
   const save = async () => {
     setBusy(true);
     try {
@@ -494,6 +618,7 @@ export function BotsAdminPage({ head }: { head: Head }) {
     <>
       {head()}
       <div className="admin-form">
+        {loadError}
         <div className="admin-card setting-row">
           <div>
             <div className="name">允许创建机器人</div>

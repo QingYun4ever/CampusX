@@ -17,8 +17,10 @@ import { HttpError, me, parse } from '../util.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
 import { groupUnreadCount } from './groups.ts';
 import { onDirectMessage, pressButton, type BotMarkup } from '../bots.ts';
+import { checkMaintenance } from './site.ts';
 
 const PAGE = 50;
+const MUTATION_PAGE = 200;
 const MAX_LEN = 2000;
 const MAX_IMAGES = 4;
 const dmUploads = path.join(config.dataDir, 'dm-uploads');
@@ -88,15 +90,19 @@ export async function readImageMessage(req: FastifyRequest) {
   return { content: parse(contentSchema, content ?? ''), images };
 }
 
-function storeMessage(senderId: number, recipientId: number, content: string, filenames: string[], emojis: readonly string[]) {
+function storeMessage(
+  senderId: number, recipientId: number, content: string, filenames: string[], emojis: readonly string[],
+  authorize?: () => void, markup: BotMarkup | null = null,
+) {
   const createdAt = now();
   const insert = () => {
+    authorize?.();
     // 写入前再查一次：上传图片的这段时间里可能被拉黑了
     assertCanInteract(senderId, recipientId);
     markEmojisSent(emojis);
     const { lastId } = run(
-      'INSERT INTO dm_messages (sender_id, recipient_id, content, created_at) VALUES ($s, $r, $c, $t)',
-      { s: senderId, r: recipientId, c: content, t: createdAt },
+      'INSERT INTO dm_messages (sender_id, recipient_id, content, created_at, markup) VALUES ($s, $r, $c, $t, $m)',
+      { s: senderId, r: recipientId, c: content, t: createdAt, m: markup ? JSON.stringify(markup) : null },
     );
     filenames.forEach((filename, position) => {
       run('INSERT INTO dm_message_images (message_id, position, filename) VALUES ($id, $position, $filename)', {
@@ -104,7 +110,7 @@ function storeMessage(senderId: number, recipientId: number, content: string, fi
       });
     });
     return {
-      id: lastId, senderId, content, deleted: false, createdAt,
+      id: lastId, senderId, content, deleted: false, createdAt, mutationVersion: 0, markup,
       images: filenames.map((_, position) => imageUrl(lastId, position)),
     };
   };
@@ -142,11 +148,15 @@ function message(r: Row, images: string[]) {
     /** 机器人消息带的按钮 */
     markup: deleted || !r.markup ? null : (JSON.parse(r.markup as string) as BotMarkup),
     editedAt: (r.edited_at as number | null) ?? null,
+    mutationVersion: r.mutation_version as number,
   };
 }
 
 /** 机器人发私信（bots.ts）：可以带图片和按钮。images 是已经检查过的图片 */
-export async function storeBotMessage(botId: number, userId: number, content: string, images: UploadedImage[], markup: BotMarkup | null) {
+export async function storeBotMessage(
+  botId: number, userId: number, content: string, images: UploadedImage[], markup: BotMarkup | null, authorize: () => void,
+) {
+  if (images.length) authorize();
   const filenames: string[] = [];
   try {
     if (images.length) await fs.mkdir(dmUploads, { recursive: true, mode: 0o700 });
@@ -160,9 +170,7 @@ export async function storeBotMessage(botId: number, userId: number, content: st
         await handle.close();
       }
     }
-    const msg = storeMessage(botId, userId, content, filenames, []);
-    if (markup) run('UPDATE dm_messages SET markup = $m WHERE id = $id', { m: JSON.stringify(markup), id: msg.id });
-    return { ...msg, markup };
+    return storeMessage(botId, userId, content, filenames, [], authorize, markup);
   } catch (err) {
     await Promise.allSettled(filenames.map(removeImage));
     throw err;
@@ -232,16 +240,25 @@ export async function dmRoutes(app: FastifyInstance) {
    * - 不带参数：最近 50 条
    * - before=<id>：更早的 50 条（往上翻）
    * - after=<id>：这条之后的新消息（轮询）
+   * - mutationsAfter=<序号>：续取编辑和撤回；与新消息的 id 游标分开
    * 都按 id 正序返回
    */
   app.get('/dm/with/:username', async (req) => {
     const user = me(req);
     const peer = peerOf((req.params as { username: string }).username, user.id);
-    const q = req.query as { before?: string; after?: string };
+    const q = req.query as { before?: string; after?: string; mutationsAfter?: string };
     const before = Number(q.before) || 0;
     const after = Number(q.after) || 0;
+    const mutationsAfter = q.mutationsAfter === undefined ? null : Number(q.mutationsAfter);
+    if (mutationsAfter !== null && (
+      typeof q.mutationsAfter !== 'string' || !/^\d+$/.test(q.mutationsAfter) ||
+      !Number.isSafeInteger(mutationsAfter) || before
+    )) throw new HttpError(400, '私信变更游标无效');
+    // 在读取消息之前取基线；基线之后的变更由下一次轮询补上。
+    const baseline = get<{ version: number }>('SELECT version FROM dm_mutation_clock WHERE id = 1')!.version;
+    const polling = mutationsAfter !== null || !!after;
     const pair = `((sender_id = $me AND recipient_id = $p) OR (sender_id = $p AND recipient_id = $me))`;
-    const rows = after
+    const rows = polling
       ? all(`SELECT * FROM dm_messages WHERE ${pair} AND id > $after ORDER BY id ASC LIMIT 200`, { me: user.id, p: peer.id, after })
       : all(`SELECT * FROM dm_messages WHERE ${pair} AND ($before = 0 OR id < $before) ORDER BY id DESC LIMIT $limit`, {
           me: user.id,
@@ -250,26 +267,44 @@ export async function dmRoutes(app: FastifyInstance) {
           limit: PAGE,
         }).reverse();
     const images = imagesFor(rows.filter((r) => !r.deleted).map((r) => r.id as number));
-    // 轮询时也要知道对方删掉了哪些消息
-    const deletedIds = after
-      ? all<{ id: number }>(`SELECT id FROM dm_messages WHERE ${pair} AND deleted = 1 AND id <= $after ORDER BY id DESC LIMIT 100`, {
-          me: user.id,
-          p: peer.id,
-          after,
-        }).map((r) => r.id)
-      : [];
-    // 机器人改过的消息（编辑按钮面板）：最近一分钟内改过的一起带回去
-    const edited = after
-      ? all(`SELECT * FROM dm_messages WHERE ${pair} AND id <= $after AND deleted = 0 AND edited_at > $since ORDER BY id DESC LIMIT 50`, {
-          me: user.id, p: peer.id, after, since: now() - 60_000,
-        })
-      : [];
+    let mutationCursor = baseline;
+    let hasMoreMutations = false;
+    let edited: Row[] = [];
+    let deletedIds: number[] = [];
+    if (mutationsAfter !== null) {
+      const mutations = all(
+        `SELECT * FROM dm_messages WHERE ${pair} AND mutation_version > 0 AND mutation_version > $cursor
+         ORDER BY mutation_version LIMIT $limit`,
+        { me: user.id, p: peer.id, cursor: mutationsAfter, limit: MUTATION_PAGE + 1 },
+      );
+      hasMoreMutations = mutations.length > MUTATION_PAGE;
+      if (hasMoreMutations) mutations.pop();
+      mutationCursor = hasMoreMutations
+        ? (mutations[mutations.length - 1].mutation_version as number)
+        : Math.max(baseline, mutationsAfter, (mutations[mutations.length - 1]?.mutation_version as number | undefined) ?? 0);
+      for (const row of mutations) {
+        if (row.deleted) deletedIds.push(row.id as number);
+        else edited.push(row);
+      }
+    } else if (after) {
+      // 兼容旧客户端；新版用独立的变更游标，不依赖墙钟时间。
+      deletedIds = all<{ id: number }>(
+        `SELECT id FROM dm_messages WHERE ${pair} AND deleted = 1 AND id <= $after ORDER BY id DESC LIMIT 100`,
+        { me: user.id, p: peer.id, after },
+      ).map((r) => r.id);
+      edited = all(
+        `SELECT * FROM dm_messages WHERE ${pair} AND id <= $after AND deleted = 0 AND edited_at > $since ORDER BY id DESC LIMIT 50`,
+        { me: user.id, p: peer.id, after, since: now() - 60_000 },
+      );
+    }
     const editedImages = imagesFor(edited.map((r) => r.id as number));
     return {
       peer,
       messages: rows.map((r) => message(r, images.get(r.id) ?? [])),
       edited: edited.map((r) => message(r, editedImages.get(r.id) ?? [])),
-      hasMore: !after && rows.length >= PAGE,
+      hasMore: !polling && rows.length >= PAGE,
+      mutationCursor,
+      hasMoreMutations,
       peerReadUpTo: peerReadUpTo(user.id, peer.id),
       deletedIds,
       block: blockState(user.id, peer.id),
@@ -305,7 +340,7 @@ export async function dmRoutes(app: FastifyInstance) {
           await handle.close();
         }
       }
-      const msg = storeMessage(user.id, peer.id, content, filenames, emojis);
+      const msg = storeMessage(user.id, peer.id, content, filenames, emojis, () => checkMaintenance(req));
       if (peer.role === 'bot') onDirectMessage(peer.id, user.id, msg);
       return msg;
     } catch (err) {

@@ -11,6 +11,7 @@
  *
  * 这里的函数都不开事务，调用方负责。
  */
+import { z } from 'zod';
 import { all, get, now, run } from './db.ts';
 import { dayOf } from './levels.ts';
 import { HttpError } from './util.ts';
@@ -95,6 +96,9 @@ export function checkinBonus(t = now()) {
   )?.n ?? 1;
 }
 
+const canMakeup = (u: { crystal_day: string | null; crystal_streak: number } | null | undefined, t: number) =>
+  !!u && u.crystal_streak > 0 && u.crystal_day === dayOf(t - 2 * 86_400_000);
+
 function streakState(userId: number, t = now()) {
   const u = get<{ crystal_day: string | null; crystal_streak: number }>(
     'SELECT crystal_day, crystal_streak FROM users WHERE id = $u', { u: userId },
@@ -102,16 +106,21 @@ function streakState(userId: number, t = now()) {
   const today = dayOf(t);
   const checkedIn = u?.crystal_day === today;
   const alive = checkedIn || u?.crystal_day === dayOf(t - 86_400_000);
-  return { today, checkedIn, streak: alive ? (u?.crystal_streak ?? 0) : 0 };
+  return { today, checkedIn, streak: alive ? (u?.crystal_streak ?? 0) : 0, canMakeup: !alive && canMakeup(u, t) };
 }
 
 /** 签到倍数：活动倍数 × Pro 倍数 */
 const checkinMultiplier = (userId: number, t = now()) => checkinBonus(t) * (isPro(userId, t) ? PRO_PERKS.checkinMultiplier : 1);
 
+export const checkinIntentSchema = z.object({ skipMakeup: z.boolean().optional() });
+
 /** 每天第一次签到（全站签到，或者任何一个吧的签到）。今天签过返回 null */
-export function crystalCheckin(userId: number, t = now()) {
+export function crystalCheckin(userId: number, skipMakeup = false, t = now()) {
   const s = streakState(userId, t);
   if (s.checkedIn) return null;
+  if (s.canMakeup && !skipMakeup) {
+    throw new HttpError(409, '昨天还可以补签，请先补签，或确认放弃连签后再签到', { code: 'MAKEUP_AVAILABLE' });
+  }
   const streak = s.streak + 1;
   run('UPDATE users SET crystal_day = $d, crystal_streak = $s WHERE id = $u', { d: s.today, s: streak, u: userId });
   const gained = record(userId, 'checkin', s.today, checkinReward(streak, checkinMultiplier(userId, t)), null, t);
@@ -231,7 +240,7 @@ export function claimDaily(userId: number, id: string, t = now()) {
 /** 只断了昨天一天、今天还没签：可以补签，保住连签天数 */
 export function makeupState(userId: number, t = now()) {
   const u = get<{ crystal_day: string | null; crystal_streak: number }>('SELECT crystal_day, crystal_streak FROM users WHERE id = $u', { u: userId });
-  const available = !!u?.crystal_day && u.crystal_streak > 0 && u.crystal_day === dayOf(t - 2 * 86_400_000);
+  const available = canMakeup(u, t);
   const pro = isPro(userId, t);
   const usedFree = !!get(
     "SELECT 1 FROM crystal_log WHERE user_id = $u AND kind = 'makeup' AND delta = 0 AND created_at > $since",
@@ -335,7 +344,7 @@ export function wallet(userId: number) {
 export function history(userId: number, before: number | null) {
   return all<{ id: number; kind: string; ref: string; delta: number; post_id: number | null; created_at: number }>(
     `SELECT id, kind, ref, delta, post_id, created_at FROM crystal_log
-     WHERE user_id = $u AND ($before IS NULL OR id < $before) AND delta <> 0 ORDER BY id DESC LIMIT 30`,
+     WHERE user_id = $u AND ($before IS NULL OR id < $before) AND (delta <> 0 OR kind = 'makeup') ORDER BY id DESC LIMIT 30`,
     { u: userId, before },
   ).map((r) => ({ id: r.id, kind: r.kind, ref: r.ref, delta: r.delta, postId: r.post_id, createdAt: r.created_at, note: noteOf(r.kind, r.ref) }));
 }

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarCheck, ChevronRight } from 'lucide-react';
 import { LevelBadge, LevelBar, tierOf } from '../components/Level';
 import { Avatar, Empty, Modal, Spinner, Tabs, toast, Verified } from '../components/ui';
-import { api, type Board, type BoardDetail, type MyLevel, type RankingItem } from '../lib/api';
+import { api, ApiError, type Board, type BoardDetail, type MyLevel, type RankingItem } from '../lib/api';
 import { useMe } from '../lib/auth';
 
 const fmt = (n: number) => n.toLocaleString('zh-CN');
@@ -61,16 +61,30 @@ function useCanEditTitles(b: BoardDetail) {
   return b.myRole === 'owner' || me.role === 'admin';
 }
 
+function CheckinMakeupPrompt({ onClose, onSkip }: { onClose: () => void; onSkip: () => void }) {
+  return (
+    <Modal title="昨天还可以补签" onClose={onClose}>
+      <p>先到紫水晶钱包补签昨天，可以保住全站连签。直接签到会放弃之前的全站连签，之后不能再补签昨天。</p>
+      <div className="modal-actions">
+        <button className="btn btn-outline" onClick={onSkip}>放弃连签并签到</button>
+        <Link className="btn btn-primary" to="/crystals" onClick={onClose}>去钱包补签</Link>
+      </div>
+    </Modal>
+  );
+}
+
 /** 签到；成功后刷新吧详情和吧列表 */
 function useCheckin(slug: string) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const [offerMakeup, setOfferMakeup] = useState(false);
   const [gain, setGain] = useState<{ n: number; key: number } | null>(null);
-  const run = async () => {
+  const run = async (skipMakeup = false) => {
     if (busy) return;
+    setOfferMakeup(false);
     setBusy(true);
     try {
-      const r = await api<{ gained: number; already: boolean; crystals?: number; me: MyLevel }>(`/boards/${slug}/checkin`, { method: 'POST', body: {} });
+      const r = await api<{ gained: number; already: boolean; crystals?: number; me: MyLevel }>(`/boards/${slug}/checkin`, { method: 'POST', body: { skipMakeup } });
       const before = qc.getQueryData<BoardDetail>(['board', slug])?.me?.level;
       qc.setQueryData<BoardDetail>(['board', slug], (b) => (b ? { ...b, me: r.me } : b));
       if (before !== undefined && before !== r.me.level) refreshPostBadges(qc, slug);
@@ -83,12 +97,15 @@ function useCheckin(slug: string) {
       void qc.invalidateQueries({ queryKey: ['boards'] });
       void qc.invalidateQueries({ queryKey: ['board-ranking', slug] });
     } catch (e) {
-      toast((e as Error).message, 'error');
+      if (e instanceof ApiError && e.data.code === 'MAKEUP_AVAILABLE') {
+        void qc.invalidateQueries({ queryKey: ['wallet'] });
+        setOfferMakeup(true);
+      } else toast((e as Error).message, 'error');
     } finally {
       setBusy(false);
     }
   };
-  return { run, busy, gain };
+  return { run, busy, gain, offerMakeup, closeMakeup: () => setOfferMakeup(false) };
 }
 
 /** 吧首页：我的等级、经验条和签到按钮（加入了才显示） */
@@ -126,13 +143,14 @@ export function LevelStrip({ b }: { b: BoardDetail }) {
       </button>
       <button
         className={`btn sm checkin-btn ${m.checkedIn ? 'btn-outline done' : 'btn-primary'}`}
-        onClick={m.checkedIn ? () => setOpen(true) : checkin.run}
+        onClick={m.checkedIn ? () => setOpen(true) : () => void checkin.run()}
         disabled={checkin.busy}
         title={m.checkedIn ? `今天已签到，连签 ${m.streak} 天` : `签到 +${m.nextCheckinExp} 经验`}
       >
         {m.checkedIn ? (m.streak > 1 ? `连签 ${m.streak} 天` : '已签到') : <><CalendarCheck size={16} /> 签到</>}
         {checkin.gain && <span key={checkin.gain.key} className="gain">+{checkin.gain.n}</span>}
       </button>
+      {checkin.offerMakeup && <CheckinMakeupPrompt onClose={checkin.closeMakeup} onSkip={() => void checkin.run(true)} />}
       {open && <LevelModal b={b} onClose={() => setOpen(false)} />}
     </div>
   );
@@ -349,13 +367,15 @@ export function CheckinAll({ boards }: { boards: Board[] }) {
   const qc = useQueryClient();
   useDayRollover();
   const [busy, setBusy] = useState(false);
+  const [offerMakeup, setOfferMakeup] = useState(false);
   const pending = boards.filter((b) => b.myLevel && !b.myLevel.checkedIn).length;
   const joined = boards.some((b) => b.myLevel);
   if (!joined) return null;
-  const run = async () => {
+  const run = async (skipMakeup = false) => {
+    setOfferMakeup(false);
     setBusy(true);
     try {
-      const r = await api<{ count: number; gained: number; crystals?: number }>('/checkin/all', { method: 'POST', body: {} });
+      const r = await api<{ count: number; gained: number; crystals?: number }>('/checkin/all', { method: 'POST', body: { skipMakeup } });
       toast(r.count ? `签到了 ${r.count} 个吧，经验一共 +${r.gained}${r.crystals ? `，紫水晶 +${r.crystals}` : ''}` : '今天都签过了');
       if (r.crystals) void qc.invalidateQueries({ queryKey: ['wallet'] });
       await qc.invalidateQueries({ queryKey: ['boards'] });
@@ -363,21 +383,27 @@ export function CheckinAll({ boards }: { boards: Board[] }) {
       void qc.invalidateQueries({ queryKey: ['board-ranking'] });
       if (r.count) refreshPostBadges(qc);
     } catch (e) {
-      toast((e as Error).message, 'error');
+      if (e instanceof ApiError && e.data.code === 'MAKEUP_AVAILABLE') {
+        void qc.invalidateQueries({ queryKey: ['wallet'] });
+        setOfferMakeup(true);
+      } else toast((e as Error).message, 'error');
     } finally {
       setBusy(false);
     }
   };
   return (
-    <button className={`btn sm ${pending ? 'btn-primary' : 'btn-outline'}`} onClick={run} disabled={busy || !pending}>
-      <CalendarCheck size={16} />
-      {pending ? (
-        <>
-          <span className="checkin-all-long">一键</span>签到 · {pending}
-        </>
-      ) : (
-        '今天都签了'
-      )}
-    </button>
+    <>
+      <button className={`btn sm ${pending ? 'btn-primary' : 'btn-outline'}`} onClick={() => void run()} disabled={busy || !pending}>
+        <CalendarCheck size={16} />
+        {pending ? (
+          <>
+            <span className="checkin-all-long">一键</span>签到 · {pending}
+          </>
+        ) : (
+          '今天都签了'
+        )}
+      </button>
+      {offerMakeup && <CheckinMakeupPrompt onClose={() => setOfferMakeup(false)} onSkip={() => void run(true)} />}
+    </>
   );
 }

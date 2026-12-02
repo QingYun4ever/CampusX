@@ -4,7 +4,7 @@ import { run, tx } from '../db.ts';
 
 /** 管理员清掉不合适的头衔 */
 const clearTitle = (username: string) => run("UPDATE users SET pro_title = '' WHERE username = $n", { n: username });
-import { buyDecoration, claimDaily, claimTask, crystalCheckin, CRYSTAL, history, makeupCheckin, tipPost, wallet } from '../crystals.ts';
+import { buyDecoration, checkinIntentSchema, claimDaily, claimTask, crystalCheckin, CRYSTAL, history, makeupCheckin, tipPost, wallet } from '../crystals.ts';
 import { buyPro, getProConfig, grantPro, proConfigSchema, proMembers, proStatus, proStyleSchema, saveProConfig, setProStyle } from '../pro.ts';
 import { get } from '../db.ts';
 import { HttpError } from '../util.ts';
@@ -30,7 +30,8 @@ export async function crystalRoutes(app: FastifyInstance) {
 
   app.post('/me/crystals/checkin', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
     const user = me(req);
-    const res = tx(() => crystalCheckin(user.id));
+    const { skipMakeup } = parse(checkinIntentSchema, req.body);
+    const res = tx(() => crystalCheckin(user.id, skipMakeup));
     return { gained: res?.gained ?? 0, already: !res, wallet: wallet(user.id) };
   });
 
@@ -58,9 +59,11 @@ export async function crystalRoutes(app: FastifyInstance) {
     return proStatus(me(req).id);
   });
 
+  const proQuoteSchema = proConfigSchema.pick({ price: true, days: true });
   app.post('/me/pro/buy', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
     const user = me(req);
-    tx(() => buyPro(user.id));
+    const quote = parse(proQuoteSchema, req.body);
+    tx(() => buyPro(user.id, quote));
     return { pro: proStatus(user.id), wallet: wallet(user.id), user: userById(user.id) };
   });
 

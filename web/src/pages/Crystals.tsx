@@ -6,7 +6,7 @@ import { CrystalIcon } from '../components/Crystal';
 import { ProBadge } from '../components/ProName';
 import { InfiniteList, useInfiniteList } from '../components/Feed';
 import { Empty, Spinner, toast, TopBar } from '../components/ui';
-import { api, type CampusEvent, type CrystalEntry, type Wallet } from '../lib/api';
+import { api, ApiError, type CampusEvent, type CrystalEntry, type Wallet } from '../lib/api';
 import { EventRow } from './Events';
 import { useMe } from '../lib/auth';
 import { useSetWallet, useWallet } from '../lib/crystals';
@@ -55,17 +55,20 @@ function entryText(e: CrystalEntry, tasks: Wallet['tasks']) {
   }
 }
 
-function CheckinCard({ w }: { w: Wallet }) {
+function CheckinCard({ w, refresh }: { w: Wallet; refresh: () => void }) {
   const setWallet = useSetWallet();
   const [busy, setBusy] = useState(false);
+  const skipMakeup = !!w.makeup?.available;
   const run = async () => {
+    if (skipMakeup && !confirm('确定放弃之前的连签记录，直接签到吗？签到后就不能补签昨天了。')) return;
     setBusy(true);
     try {
-      const r = await api<{ gained: number; wallet: Wallet }>('/me/crystals/checkin', { method: 'POST', body: {} });
+      const r = await api<{ gained: number; wallet: Wallet }>('/me/crystals/checkin', { method: 'POST', body: { skipMakeup } });
       setWallet(r.wallet);
       if (r.gained) toast(`签到成功，紫水晶 +${r.gained}`);
     } catch (e) {
       toast((e as Error).message, 'error');
+      if (e instanceof ApiError && e.data.code === 'MAKEUP_AVAILABLE') refresh();
     } finally {
       setBusy(false);
     }
@@ -84,8 +87,8 @@ function CheckinCard({ w }: { w: Wallet }) {
           {' · '}每连签 7 天多 1 颗，最多 +{w.rules.checkinBase + w.rules.checkinStreakMax}
         </div>
       </div>
-      <button className={`btn sm ${w.checkedIn ? 'btn-outline' : 'btn-primary'}`} disabled={w.checkedIn || busy} onClick={run}>
-        {w.checkedIn ? <><Check size={15} strokeWidth={2.5} />已签到</> : '签到'}
+      <button className={`btn sm ${w.checkedIn || skipMakeup ? 'btn-outline' : 'btn-primary'}`} disabled={w.checkedIn || busy} onClick={run}>
+        {w.checkedIn ? <><Check size={15} strokeWidth={2.5} />已签到</> : skipMakeup ? '不补签，直接签到' : '签到'}
       </button>
     </div>
   );
@@ -119,7 +122,7 @@ function MakeupCard({ w }: { w: Wallet }) {
           补签后连签从 {m.streak} 天接上，{m.free ? 'Pro 本月免费一次' : `花 ${m.price} 颗`}。只能补昨天
         </div>
       </div>
-      <button className="btn sm btn-outline" disabled={busy || (!m.free && w.balance < m.price)} onClick={run}>
+      <button className="btn sm btn-primary" disabled={busy || (!m.free && w.balance < m.price)} onClick={run}>
         {m.free ? '免费补签' : `补签 ${m.price}`}
       </button>
     </div>
@@ -290,7 +293,7 @@ function History({ w }: { w: Wallet }) {
                 <div>{entryText(e, w.tasks)}</div>
                 <div className="faint small">{timeAgo(e.createdAt)}</div>
               </div>
-              <b className={e.delta > 0 ? 'plus' : 'minus'}>{e.delta > 0 ? `+${e.delta}` : e.delta}</b>
+              <b className={e.delta > 0 ? 'plus' : e.delta < 0 ? 'minus' : 'muted'}>{e.delta > 0 ? `+${e.delta}` : e.delta}</b>
             </>
           );
           return e.postId && e.kind !== 'revoke' && e.kind !== 'boost_refund' ? (
@@ -320,8 +323,8 @@ export function Crystals() {
             <div className="crystal-balance">{q.data.balance.toLocaleString('zh-CN')}</div>
             <div className="muted">颗紫水晶 · 全站通用，可以开通 Pro、解锁头像装扮、打赏、推流</div>
           </div>
-          <CheckinCard w={q.data} />
           <MakeupCard w={q.data} />
+          <CheckinCard w={q.data} refresh={() => { void q.refetch(); }} />
           <ProCard w={q.data} />
           <Link to="/invite" className="crystal-checkin crystal-invite">
             <UserPlus size={22} />

@@ -144,6 +144,10 @@
 .dm-reply-row button:active {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
+.dm-inline-row button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
 .dm-reply-kb {
   display: flex;
   flex-direction: column;

@@ -22,14 +22,15 @@ import { dayOf } from './levels.ts';
 import { CRYSTAL } from './crystals.ts';
 import { isPro, PRO_PERKS } from './pro.ts';
 import { hasImageSignature, imageTypes, type UploadedImage } from './image-upload.ts';
-import { storeSiteUpload, consumeDraftUploads, siteUploadUrl } from './site-uploads.ts';
-import { boardRole } from './serialize.ts';
+import { consumeDraftUploads, siteUploadUrl, storeSiteUpload } from './site-uploads.ts';
+import { assertCanInteract } from './serialize.ts';
 import { HttpError, parse } from './util.ts';
 import { FetchError, safeFetch, checkUrl } from './safe-fetch.ts';
 import { generate, getAssistantConfig } from './assistant.ts';
 import { getConfig as getModConfig } from './moderation.ts';
 import { storeBotMessage } from './routes/dm.ts';
-import { createPost } from './routes/posts.ts';
+import { assertBotMayPost, createBotPost } from './routes/posts.ts';
+import { publicMaintenance } from './routes/site.ts';
 import type { SessionUser } from './auth.ts';
 
 /* ---------------- 站点设置 ---------------- */
@@ -219,6 +220,7 @@ export function patchBot(user: SessionUser, id: number, body: z.infer<typeof pat
     if (body.replies) run('UPDATE bots SET replies = $r WHERE user_id = $id', { r: JSON.stringify(body.replies), id });
     if (body.clearWebhook) run("UPDATE bots SET webhook_url = '', webhook_secret = '', webhook_error = '' WHERE user_id = $id", { id });
   });
+  if (body.clearWebhook) stopWebhook(id);
   return botDTO(b.user_id);
 }
 const dedupe = (cmds: BotCommand[]) => [...new Map(cmds.map((c) => [c.command, c])).values()];
@@ -226,7 +228,12 @@ const dedupe = (cmds: BotCommand[]) => [...new Map(cmds.map((c) => [c.command, c
 export function resetToken(user: SessionUser, id: number) {
   ownedBot(user, id);
   const token = newToken(id);
-  run('UPDATE bots SET token_hash = $h WHERE user_id = $id', { h: hashToken(token), id });
+  run(
+    "UPDATE bots SET token_hash = $h, webhook_url = '', webhook_secret = '', webhook_error = '', last_api_at = NULL WHERE user_id = $id",
+    { h: hashToken(token), id },
+  );
+  stopWebhook(id);
+  wake(id);
   return token;
 }
 
@@ -234,6 +241,8 @@ export function deleteBot(user: SessionUser, id: number) {
   ownedBot(user, id);
   // 账号删掉，它发过的帖子、私信跟着删（外键级联）
   run("DELETE FROM users WHERE id = $id AND role = 'bot' AND bot_owner_id IS NOT NULL", { id });
+  stopWebhook(id);
+  wake(id);
 }
 
 export function botDTO(id: number) {
@@ -331,13 +340,17 @@ const hasConsumer = (b: BotRow) => !!b.webhook_url || (b.last_api_at ?? 0) > now
 
 function pushUpdate(botId: number, update: Record<string, unknown>) {
   const t = now();
-  const id = Number(run('INSERT INTO bot_updates (bot_id, payload, created_at) VALUES ($b, $p, $t)', { b: botId, p: JSON.stringify(update), t }).lastId);
-  // 没人取的更新只留一天、最多 1000 条
-  run('DELETE FROM bot_updates WHERE bot_id = $b AND (created_at < $old OR id <= $id - 1000)', { b: botId, old: t - 86_400_000, id });
+  tx(() => {
+    run('INSERT INTO bot_updates (bot_id, payload, created_at) VALUES ($b, $p, $t)', { b: botId, p: JSON.stringify(update), t });
+    // 没人取的更新只留一天、每个机器人最多 1000 条。
+    run('DELETE FROM bot_updates WHERE bot_id = $b AND created_at < $old', { b: botId, old: t - 86_400_000 });
+    const cutoff = get<{ id: number }>(
+      'SELECT id FROM bot_updates WHERE bot_id = $b ORDER BY id DESC LIMIT 1 OFFSET 1000', { b: botId },
+    );
+    if (cutoff) run('DELETE FROM bot_updates WHERE bot_id = $b AND id <= $id', { b: botId, id: cutoff.id });
+  });
   wake(botId);
-  const b = botRow(botId);
-  if (b?.webhook_url) void flushWebhook(botId);
-  return id;
+  void flushWebhook(botId);
 }
 
 function messageObject(msg: { id: number; senderId: number; content: string; createdAt: number; images?: string[] }, chatUserId: number) {
@@ -354,17 +367,45 @@ function messageObject(msg: { id: number; senderId: number; content: string; cre
   };
 }
 
-const pushing = new Set<number>();
-const backoff = new Map<number, number>();
-async function flushWebhook(botId: number) {
-  if (pushing.has(botId)) return;
-  pushing.add(botId);
+interface WebhookDelivery {
+  controller: AbortController;
+  timer?: NodeJS.Timeout;
+  delay: number;
+}
+const deliveries = new Map<number, WebhookDelivery>();
+
+function stopWebhook(botId: number) {
+  const delivery = deliveries.get(botId);
+  if (!delivery) return;
+  deliveries.delete(botId);
+  clearTimeout(delivery.timer);
+  delivery.controller.abort();
+}
+
+async function flushWebhook(botId: number, retry?: WebhookDelivery) {
+  const current = deliveries.get(botId);
+  // New updates do not bypass the scheduled retry or the current delivery.
+  if (current !== retry) return;
+  const bot = botRow(botId);
+  if (!bot?.webhook_url || bot.disabled) {
+    stopWebhook(botId);
+    return;
+  }
+  const delivery: WebhookDelivery = retry ?? { controller: new AbortController(), delay: 5_000 };
+  deliveries.set(botId, delivery);
+  delivery.timer = undefined;
+  const later = (delay: number) => {
+    delivery.timer = setTimeout(() => void flushWebhook(botId, delivery), delay).unref();
+  };
   try {
-    for (let i = 0; i < 200; i++) {
-      const b = botRow(botId);
-      if (!b?.webhook_url || b.disabled) return;
+    for (let b = bot; deliveries.get(botId) === delivery;) {
       const u = get<{ id: number; payload: string }>('SELECT id, payload FROM bot_updates WHERE bot_id = $b ORDER BY id LIMIT 1', { b: botId });
       if (!u) return;
+      if (publicMaintenance()) {
+        later(10_000);
+        return;
+      }
+      let error: string | undefined;
       try {
         const res = await safeFetch(b.webhook_url, {
           method: 'POST',
@@ -372,21 +413,34 @@ async function flushWebhook(botId: number) {
           headers: { 'content-type': 'application/json', ...(b.webhook_secret ? { 'x-campusx-bot-api-secret-token': b.webhook_secret, 'x-telegram-bot-api-secret-token': b.webhook_secret } : {}) },
           timeoutMs: 10_000,
           maxBytes: 64 * 1024,
+          signal: delivery.controller.signal,
         });
         if (res.status < 200 || res.status >= 300) throw new FetchError(`webhook 返回 ${res.status}`);
-        run('DELETE FROM bot_updates WHERE id = $id', { id: u.id });
-        if (b.webhook_error) run("UPDATE bots SET webhook_error = '' WHERE user_id = $b", { b: botId });
-        backoff.delete(botId);
       } catch (e) {
-        const wait = Math.min(10 * 60_000, (backoff.get(botId) ?? 5_000) * 2);
-        backoff.set(botId, wait);
-        run('UPDATE bots SET webhook_error = $e WHERE user_id = $b', { e: `${new Date().toISOString()} ${(e as Error).message}`.slice(0, 300), b: botId });
-        setTimeout(() => void flushWebhook(botId), wait).unref();
+        error = new Date().toISOString() + ' ' + (e as Error).message;
+      }
+      // Configuration can change while the request is in flight, even to the same URL.
+      if (deliveries.get(botId) !== delivery) return;
+      const live = botRow(botId);
+      if (!live || live.disabled || live.token_hash !== b.token_hash ||
+          live.webhook_url !== b.webhook_url || live.webhook_secret !== b.webhook_secret) return;
+      if (publicMaintenance()) {
+        later(10_000);
         return;
       }
+      if (error !== undefined) {
+        delivery.delay = Math.min(10 * 60_000, delivery.delay * 2);
+        run('UPDATE bots SET webhook_error = $e WHERE user_id = $b', { e: error.slice(0, 300), b: botId });
+        later(delivery.delay);
+        return;
+      }
+      run('DELETE FROM bot_updates WHERE bot_id = $b AND id = $id', { b: botId, id: u.id });
+      if (live.webhook_error) run("UPDATE bots SET webhook_error = '' WHERE user_id = $b", { b: botId });
+      b = live;
+      delivery.delay = 5_000;
     }
   } finally {
-    pushing.delete(botId);
+    if (deliveries.get(botId) === delivery && !delivery.timer) deliveries.delete(botId);
   }
 }
 
@@ -394,6 +448,7 @@ async function flushWebhook(botId: number) {
 
 /** dm.ts 存好消息后调：记成更新，再看要不要自动回复 */
 export function onDirectMessage(botId: number, fromId: number, msg: { id: number; senderId: number; content: string; createdAt: number; images?: string[] }) {
+  if (publicMaintenance()) return;
   const b = botRow(botId);
   if (!b || b.disabled) return;
   pushUpdate(botId, { message: messageObject(msg, fromId) });
@@ -411,7 +466,7 @@ async function autoReply(b: BotRow, userId: number, text: string) {
   const cmd = commandOf(text);
   const external = hasConsumer(b);
   const send = (content: string, images: UploadedImage[] = [], markup: BotMarkup | null = null) =>
-    storeBotMessage(b.user_id, userId, content.slice(0, 2000), images, markup);
+    storeBotMessage(b.user_id, userId, content.slice(0, 2000), images, markup, () => requireActiveBot(b.user_id, b.token_hash));
 
   // 自动回复规则：命令完全一样，或者消息里有关键词
   const rule = replies.rules.find((r) => (r.trigger.startsWith('/') ? cmd === r.trigger.slice(1).toLowerCase() : !cmd && text.includes(r.trigger)));
@@ -474,6 +529,7 @@ function pumpAi() {
 }
 
 async function aiReply(botId: number, userId: number) {
+  if (publicMaintenance()) return;
   const site = getBotSiteConfig();
   const b = botRow(botId);
   if (!b || b.disabled) return;
@@ -484,7 +540,7 @@ async function aiReply(botId: number, userId: number) {
   if (usedUser >= site.aiDailyPerUser || usedBot >= site.aiDailyPerBot) {
     if (usedUser === site.aiDailyPerUser) {
       run('INSERT INTO bot_ai_usage (bot_id, user_id, day, n) VALUES ($b, $u, $d, $n) ON CONFLICT DO UPDATE SET n = n + 1', { b: botId, u: userId, d: day, n: 1 });
-      await storeBotMessage(botId, userId, `今天和我聊天的次数用完了（每天 ${site.aiDailyPerUser} 次），明天再来吧。`, [], null);
+      await storeBotMessage(botId, userId, `今天和我聊天的次数用完了（每天 ${site.aiDailyPerUser} 次），明天再来吧。`, [], null, () => requireActiveBot(botId, b.token_hash));
     }
     return;
   }
@@ -507,7 +563,7 @@ async function aiReply(botId: number, userId: number) {
   const transcript = history.map((h) => `${h.sender_id === botId ? '你' : '同学'}：${h.content || '[图片]'}`).join('\n');
   const raw = await generate(system, `下面是你和同学的私聊记录，请回复最后一条：\n\n${transcript}`, [], { ...getAssistantConfig() });
   const text = raw.trim().slice(0, 1500);
-  if (text) await storeBotMessage(botId, userId, text, [], null);
+  if (text) await storeBotMessage(botId, userId, text, [], null, () => requireActiveBot(botId, b.token_hash));
 }
 
 /* ---------------- 按钮回调 ---------------- */
@@ -519,6 +575,9 @@ export async function pressButton(userId: number, messageId: number, data: strin
     'SELECT sender_id, recipient_id, markup, content, created_at FROM dm_messages WHERE id = $id AND deleted = 0', { id: messageId },
   );
   if (!m || m.recipient_id !== userId || !m.markup) throw new HttpError(404, '消息不存在');
+  assertCanInteract(userId, m.sender_id);
+  const maintenance = publicMaintenance();
+  if (maintenance) throw new HttpError(503, maintenance.message, { maintenance });
   const markup = JSON.parse(m.markup) as BotMarkup;
   if (!markup.inline?.some((row) => row.some((btn) => btn.data === data))) throw new HttpError(400, '这个按钮已经失效了');
   const b = botRow(m.sender_id);
@@ -733,31 +792,41 @@ function currentSlot(times: string[], t = now()) {
   return past.length ? `${dayOf(t)} ${past[past.length - 1]}` : null;
 }
 
-async function runJob(j: JobRow) {
-  const b = botRow(j.bot_id);
-  if (!b || b.disabled) throw new Error('机器人已停用');
-  const owner = get<{ id: number; username: string; role: 'user' | 'admin' }>('SELECT id, username, role FROM users WHERE id = $id', { id: b.owner_id });
-  const board = get<{ slug: string }>('SELECT slug FROM boards WHERE id = $id', { id: j.board_id });
-  if (!owner || !board) throw new Error('吧不存在了');
-  if (owner.role !== 'admin' && !boardRole(j.board_id, owner)) throw new Error('主人已经不是这个吧的吧主或吧务，不能再往这里发');
+async function runJob(j: JobRow, requester?: SessionUser) {
+  const checkJob = () => {
+    const bot = requireActiveBot(j.bot_id);
+    if (requester && requester.id !== bot.owner_id &&
+        !get("SELECT 1 FROM users WHERE id = $id AND role = 'admin'", { id: requester.id })) {
+      throw new HttpError(404, '没有这个机器人');
+    }
+    if (!get(
+      `SELECT 1 FROM bot_jobs WHERE id = $id AND bot_id = $bot AND board_id = $board AND created_at = $created
+       AND ($manual OR enabled = 1)`,
+      { id: j.id, bot: j.bot_id, board: j.board_id, created: j.created_at, manual: !!requester },
+    )) throw new HttpError(404, '这个任务已变更或删除');
+  };
+  checkJob();
+  assertBotMayPost(j.bot_id, j.board_id);
   const got = await fetchFromApi(j.source_url, j.image_path, j.text_path, j.caption.includes('{text}'));
-  const images: string[] = [];
-  if (got.image) images.push(storeSiteUpload(j.bot_id, got.image.buffer, got.image.ext));
+  checkJob();
+  assertBotMayPost(j.bot_id, j.board_id);
+  const images = got.image ? [storeSiteUpload(j.bot_id, got.image.buffer, got.image.ext)] : [];
   const content = (j.caption.includes('{text}') ? j.caption.replaceAll('{text}', got.text) : [j.caption, got.text].filter(Boolean).join('\n')).trim();
-  const bot = get<{ id: number; username: string }>('SELECT id, username FROM users WHERE id = $id', { id: j.bot_id })!;
-  const post = await createPost({ id: bot.id, username: bot.username, role: 'user' }, { content, images, boardSlug: board.slug });
-  return (post as { id: number }).id;
+  return createBotPost(j.bot_id, j.board_id, content, images, checkJob);
 }
 
 export async function runJobNow(user: SessionUser, botId: number, jobId: number) {
+  assertBotServiceOpen();
   ownedBot(user, botId);
   const j = get<JobRow>('SELECT * FROM bot_jobs WHERE id = $id AND bot_id = $b', { id: jobId, b: botId });
   if (!j) throw new HttpError(404, '没有这个任务');
   try {
-    const postId = await runJob(j);
+    const postId = await runJob(j, user);
+    assertBotServiceOpen();
     run("UPDATE bot_jobs SET last_run_at = $t, last_error = '', last_post_id = $p WHERE id = $id", { t: now(), p: postId, id: j.id });
     return { postId, bot: botDTO(botId) };
   } catch (e) {
+    assertBotServiceOpen();
     const msg = (e as Error).message.slice(0, 300);
     run('UPDATE bot_jobs SET last_run_at = $t, last_error = $e WHERE id = $id', { t: now(), e: msg, id: j.id });
     throw new HttpError(400, msg);
@@ -766,13 +835,19 @@ export async function runJobNow(user: SessionUser, botId: number, jobId: number)
 
 let ticking = false;
 async function tickJobs() {
-  if (ticking) return;
+  if (ticking || publicMaintenance()) return;
   ticking = true;
   try {
-    const jobs = all<JobRow>(
-      `SELECT j.* FROM bot_jobs j JOIN bots b ON b.user_id = j.bot_id WHERE j.enabled = 1 AND b.disabled = 0`,
+    const jobs = all<{ id: number }>(
+      `SELECT j.id FROM bot_jobs j JOIN bots b ON b.user_id = j.bot_id WHERE j.enabled = 1 AND b.disabled = 0`,
     );
-    for (const j of jobs) {
+    for (const { id } of jobs) {
+      if (publicMaintenance()) return;
+      const j = get<JobRow>(
+        `SELECT j.* FROM bot_jobs j JOIN bots b ON b.user_id = j.bot_id WHERE j.id = $id AND j.enabled = 1 AND b.disabled = 0`,
+        { id },
+      );
+      if (!j) continue;
       const slot = currentSlot(JSON.parse(j.times));
       if (!slot || slot <= j.last_slot) continue;
       // 先占住这个钟点，出错也不重试（下一个钟点再来），免得接口挂了一直刷
@@ -782,8 +857,10 @@ async function tickJobs() {
       if (now() - slotTime > 2 * 3600_000) continue;
       try {
         const postId = await runJob(j);
+        if (publicMaintenance()) return;
         run("UPDATE bot_jobs SET last_run_at = $t, last_error = '', last_post_id = $p WHERE id = $id", { t: now(), p: postId, id: j.id });
       } catch (e) {
+        if (publicMaintenance()) return;
         run('UPDATE bot_jobs SET last_run_at = $t, last_error = $e WHERE id = $id', { t: now(), e: (e as Error).message.slice(0, 300), id: j.id });
       }
     }
@@ -807,6 +884,19 @@ class ApiError extends Error {
     super(message);
     this.code = code;
   }
+}
+
+function assertBotServiceOpen() {
+  const maintenance = publicMaintenance();
+  if (maintenance) throw new HttpError(503, maintenance.message, { maintenance });
+}
+
+function requireActiveBot(id: number, tokenHash?: string) {
+  assertBotServiceOpen();
+  const bot = botRow(id);
+  if (!bot || (tokenHash !== undefined && bot.token_hash !== tokenHash)) throw new ApiError(401, 'Unauthorized: token 不对');
+  if (bot.disabled) throw new ApiError(403, 'Forbidden: 机器人已被管理员停用');
+  return bot;
 }
 
 const sendRate = new Map<string, number[]>();
@@ -864,16 +954,22 @@ async function readParams(req: FastifyRequest) {
   return { params, file };
 }
 
-async function apiCall(b: BotRow, method: string, req: FastifyRequest) {
-  const botId = b.user_id;
+async function apiCall(botId: number, tokenHash: string, method: string, req: FastifyRequest, reply: FastifyReply) {
+  const checkBot = () => requireActiveBot(botId, tokenHash);
   const { params: p, file } = await readParams(req);
-  switch (method.toLowerCase()) {
+  const b = checkBot();
+  run('UPDATE bots SET last_api_at = $t WHERE user_id = $b', { t: now(), b: botId });
+  method = method.toLowerCase();
+  switch (method) {
     case 'getme': {
       const u = get<{ username: string; display_name: string }>('SELECT username, display_name FROM users WHERE id = $id', { id: botId })!;
       return { id: botId, is_bot: true, username: u.username, first_name: u.display_name, can_post_to_boards: postableBoards(b.owner_id).map((x) => x.slug) };
     }
     case 'getupdates': {
-      if (b.webhook_url) throw new ApiError(409, 'Conflict: 设置了 webhook 时不能用 getUpdates，先调 deleteWebhook');
+      const checkPolling = (bot: BotRow) => {
+        if (bot.webhook_url) throw new ApiError(409, 'Conflict: 设置了 webhook 时不能用 getUpdates，先调 deleteWebhook');
+      };
+      checkPolling(b);
       const offset = Number(p.offset) || 0;
       const limit = Math.min(100, Math.max(1, Number(p.limit) || 100));
       const timeout = Math.min(50, Math.max(0, Number(p.timeout) || 0));
@@ -884,37 +980,44 @@ async function apiCall(b: BotRow, method: string, req: FastifyRequest) {
       let rows = read();
       if (!rows.length && timeout) {
         await new Promise<void>((resolve) => {
-          const set = waiters.get(botId) ?? new Set();
+          const set = waiters.get(botId) ?? new Set<() => void>();
           const done = () => {
             clearTimeout(timer);
+            reply.raw.off('close', done);
             set.delete(done);
+            if (set.size === 0 && waiters.get(botId) === set) waiters.delete(botId);
             resolve();
           };
-          const timer = setTimeout(done, timeout * 1000);
+          const timer = setTimeout(done, timeout * 1000).unref();
           set.add(done);
           waiters.set(botId, set);
-          req.raw.on('close', done);
+          reply.raw.once('close', done);
+          if (reply.raw.destroyed) done();
         });
+        if (reply.raw.destroyed) return [];
+        checkPolling(checkBot());
         rows = read();
       }
       return rows.map((r) => ({ update_id: r.id, ...JSON.parse(r.payload) }));
     }
+    case 'deletewebhook':
     case 'setwebhook': {
-      const url = str(p.url, 500, 'url');
+      const url = method === 'deletewebhook' ? '' : str(p.url, 500, 'url');
       if (url) {
         const u = checkUrl(url);
         if (u.protocol !== 'https:') throw new ApiError(400, 'Bad Request: webhook 必须是 https 地址');
       }
-      const secret = str(p.secret_token, 256, 'secret_token');
+      const secret = url ? str(p.secret_token, 256, 'secret_token') : '';
       if (secret && !/^[A-Za-z0-9_-]+$/.test(secret)) throw new ApiError(400, 'Bad Request: secret_token 只能是字母、数字、_ 和 -');
-      run("UPDATE bots SET webhook_url = $u, webhook_secret = $s, webhook_error = '' WHERE user_id = $b", { u: url, s: secret, b: botId });
-      if (p.drop_pending_updates === true || p.drop_pending_updates === 'true') run('DELETE FROM bot_updates WHERE bot_id = $b', { b: botId });
-      if (url) void flushWebhook(botId);
-      return true;
-    }
-    case 'deletewebhook': {
-      run("UPDATE bots SET webhook_url = '', webhook_secret = '', webhook_error = '' WHERE user_id = $b", { b: botId });
-      if (p.drop_pending_updates === true || p.drop_pending_updates === 'true') run('DELETE FROM bot_updates WHERE bot_id = $b', { b: botId });
+      tx(() => {
+        run("UPDATE bots SET webhook_url = $u, webhook_secret = $s, webhook_error = '' WHERE user_id = $b", { u: url, s: secret, b: botId });
+        if (p.drop_pending_updates === true || p.drop_pending_updates === 'true') run('DELETE FROM bot_updates WHERE bot_id = $b', { b: botId });
+      });
+      stopWebhook(botId);
+      if (url) {
+        wake(botId);
+        void flushWebhook(botId);
+      }
       return true;
     }
     case 'getwebhookinfo': {
@@ -931,7 +1034,8 @@ async function apiCall(b: BotRow, method: string, req: FastifyRequest) {
       const markup = toMarkup(p.reply_markup);
       rateCheck(`b${botId}`, 60);
       rateCheck(`b${botId}:${chat}`, 20);
-      const msg = await storeBotMessage(botId, chat, text, [], markup);
+      const msg = await storeBotMessage(botId, chat, text, [], markup, checkBot);
+      checkBot();
       return messageResult(botId, msg, chat, markup);
     }
     case 'sendphoto': {
@@ -949,7 +1053,8 @@ async function apiCall(b: BotRow, method: string, req: FastifyRequest) {
         if (!got.image) throw new ApiError(400, 'Bad Request: photo 不是图片');
         image = got.image;
       }
-      const msg = await storeBotMessage(botId, chat, caption, [image], markup);
+      const msg = await storeBotMessage(botId, chat, caption, [image], markup, checkBot);
+      checkBot();
       return { ...messageResult(botId, msg, chat, markup), photo: [{ file_id: `${msg.id}:0` }] };
     }
     case 'editmessagetext':
@@ -959,7 +1064,7 @@ async function apiCall(b: BotRow, method: string, req: FastifyRequest) {
         'SELECT recipient_id, content, created_at FROM dm_messages WHERE id = $id AND sender_id = $b AND deleted = 0', { id, b: botId },
       );
       if (!m) throw new ApiError(400, 'Bad Request: 找不到这条消息');
-      const text = method.toLowerCase() === 'editmessagetext' ? str(p.text, 2000, 'text', true) : m.content;
+      const text = method === 'editmessagetext' ? str(p.text, 2000, 'text', true) : m.content;
       const markup = toMarkup(p.reply_markup);
       rateCheck(`b${botId}`, 60);
       run('UPDATE dm_messages SET content = $c, markup = $m, edited_at = $t WHERE id = $id', { c: text, m: markup ? JSON.stringify(markup) : null, t: now(), id });
@@ -995,19 +1100,20 @@ async function apiCall(b: BotRow, method: string, req: FastifyRequest) {
       // 校墙自己的：发一条帖子到吧里（主人是吧主或吧务的吧），照常审核
       const board = boardFor(b.owner_id, str(p.board, 64, 'board', true));
       const text = str(p.text, 5000, 'text');
-      const photos = (Array.isArray(p.photos) ? p.photos : p.photo ? [p.photo] : []).slice(0, 4).map((x) => String(x));
+      const urls = (Array.isArray(p.photos) ? p.photos : p.photo ? [p.photo] : []).slice(0, 4).map((x) => String(x));
       rateCheck(`post${botId}`, 6);
       const images: string[] = [];
       if (file) images.push(storeSiteUpload(botId, file.buffer, file.ext));
-      for (const url of photos) {
+      for (const url of urls) {
         const got = await fetchFromApi(url).catch((e) => {
           throw new ApiError(400, `Bad Request: 取不到图片：${(e as Error).message}`);
         });
+        checkBot();
+        assertBotMayPost(botId, board.id);
         if (got.image) images.push(storeSiteUpload(botId, got.image.buffer, got.image.ext));
       }
-      const u = get<{ username: string }>('SELECT username FROM users WHERE id = $id', { id: botId })!;
-      const post = await createPost({ id: botId, username: u.username, role: 'user' }, { content: text, images, boardSlug: board.slug });
-      return { post_id: (post as { id: number }).id, board: board.slug };
+      const postId = await createBotPost(botId, board.id, text, images, checkBot);
+      return { post_id: postId, board: board.slug };
     }
     default:
       throw new ApiError(404, `Not Found: 没有 ${method} 这个方法`);
@@ -1019,12 +1125,12 @@ export function registerBotApi(app: FastifyInstance) {
     reply.header('Cache-Control', 'no-store');
     const m = /^\/api\/bot(\d+:[A-Za-z0-9_-]{20,64})\/([A-Za-z]+)$/.exec(req.url.split('?')[0]);
     if (!m) return reply.code(404).send({ ok: false, error_code: 404, description: 'Not Found' });
-    const b = get<BotRow>('SELECT * FROM bots WHERE token_hash = $h', { h: hashToken(m[1]) });
-    if (!b) return reply.code(401).send({ ok: false, error_code: 401, description: 'Unauthorized: token 不对' });
-    if (b.disabled) return reply.code(403).send({ ok: false, error_code: 403, description: 'Forbidden: 机器人已被管理员停用' });
-    run('UPDATE bots SET last_api_at = $t WHERE user_id = $b', { t: now(), b: b.user_id });
+    const [id] = m[1].split(':', 1);
+    const tokenHash = hashToken(m[1]);
     try {
-      const result = await apiCall(b, m[2], req);
+      const bot = requireActiveBot(Number(id), tokenHash);
+      const result = await apiCall(bot.user_id, tokenHash, m[2], req, reply);
+      if (reply.raw.destroyed) return;
       return reply.send({ ok: true, result });
     } catch (e) {
       if (e instanceof ApiError) return reply.code(e.code).send({ ok: false, error_code: e.code, description: e.message });
@@ -1047,6 +1153,11 @@ export function adminBotList() {
 }
 
 export function setBotDisabled(id: number, disabled: boolean) {
-  const r = run('UPDATE bots SET disabled = $d WHERE user_id = $id', { d: disabled ? 1 : 0, id });
-  if (!r.changes) throw new HttpError(404, '没有这个机器人');
+  const bot = botRow(id);
+  if (!bot) throw new HttpError(404, '没有这个机器人');
+  if (!!bot.disabled === disabled) return;
+  run('UPDATE bots SET disabled = $d WHERE user_id = $id', { d: disabled, id });
+  stopWebhook(id);
+  if (disabled) wake(id);
+  else if (bot.webhook_url) void flushWebhook(id);
 }

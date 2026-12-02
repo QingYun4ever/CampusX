@@ -73,9 +73,11 @@ export function proFields(r: { pro_until?: unknown; name_color?: unknown; name_f
 }
 export const PRO_COLS = 'u.pro_until, u.name_color, u.name_font, u.pro_title';
 
-export function buyPro(userId: number) {
+export function buyPro(userId: number, quote: Pick<ProConfig, 'price' | 'days'>) {
   const c = getProConfig();
-  if (!c.enabled) throw new HttpError(403, 'Pro 暂时不开放购买');
+  if (!c.enabled || c.price !== quote.price || c.days !== quote.days) {
+    throw new HttpError(409, c.enabled ? 'Pro 价格或天数已变更，请查看后重新确认' : 'Pro 暂时不开放购买', { code: 'PRO_QUOTE_CHANGED' });
+  }
   const u = get<{ role: string; pro_until: number }>('SELECT role, pro_until FROM users WHERE id = $u', { u: userId });
   if (!u || u.role === 'bot') throw new HttpError(403, '这个账号不能开通 Pro');
   const t = now();

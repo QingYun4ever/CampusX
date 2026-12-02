@@ -174,19 +174,17 @@ docker compose exec app node --disable-warning=ExperimentalWarning server/src/cl
 
 **5. 备份**
 
-数据库、2FA 密钥、图片和视频都在 Docker 卷 `data` 里（容器内的 `/data`）。备份命令不用停网站：
+数据库、2FA 密钥、图片和视频都在 Docker 卷 `data` 里（容器内的 `/data`）。管理后台「备份」默认每天北京时间 04:00 制作本机快照；配置对象存储后还会上传加密备份。把备份密钥单独保存在密码管理器或其他安全位置。也可以在线手动备份：
 
 ```bash
-# 1. 在线备份数据库到 /data/backups（默认保留最近 14 份）
+# 1. 在线备份数据库和已引用的媒体（默认保留最近 14 份本机快照）
 docker compose exec app node --disable-warning=ExperimentalWarning server/src/cli/backup.ts
-# 2. 把数据库、同名密钥与私信图片的备份，以及普通图片和视频拷到宿主机
+# 2. 把整套快照拷到宿主机
 install -d -m 700 ~/xiaoqiang-backup
 docker compose cp app:/data/backups ~/xiaoqiang-backup/
-docker compose cp app:/data/uploads ~/xiaoqiang-backup/
-docker compose cp app:/data/videos ~/xiaoqiang-backup/
 ```
 
-建议每天备份一次，并在私有或加密的存储保留副本。`.db`、同名 `.key` 和 `.dm-uploads` 要一起保留，不能只还原数据库。
+保留同名的 `.db`、`.key` 和媒体子目录，不要只复制数据库。旧备份没有 `.uploads` 或 `.videos` 时，公开图片和视频还需用当时另行保存的文件配齐。
 
 迁移或还原到空的数据卷：先构建 `docker compose build app`（先别启动），再选择备份文件名（不含 `.db` 后缀）：
 
@@ -196,20 +194,28 @@ docker compose run --rm --no-deps --user root \
   -v "$HOME/xiaoqiang-backup:/backup:ro" --entrypoint sh app -ec '
     test -z "$(ls -A /data)" || { echo "请还原到空的数据卷" >&2; exit 1; }
     src="/backup/backups/$SNAPSHOT"
-    cp "$src.db" /data/forum.db
+    mkdir -m 700 /data/restore
+    cp "$src.db" /data/restore/forum.db
     if [ -f "$src.key" ]; then
-      cp "$src.key" /data/account-security.key
-      chmod 600 /data/account-security.key
+      cp "$src.key" /data/restore/account-security.key
+      chmod 600 /data/restore/account-security.key
     fi
-    if [ -d "$src.dm-uploads" ]; then cp -r "$src.dm-uploads" /data/dm-uploads; fi
-    cp -r /backup/uploads /data/uploads
-    if [ -d /backup/videos ]; then cp -r /backup/videos /data/videos; fi
+    for pair in dm-uploads:dm group-uploads:group uploads:uploads videos:video; do
+      suffix=${pair%:*}
+      target=${pair#*:}
+      if [ -d "$src.$suffix" ]; then
+        cp -r "$src.$suffix" "/data/restore/$target"
+      elif { [ "$suffix" = uploads ] || [ "$suffix" = videos ]; } && [ -d "/backup/$suffix" ]; then
+        cp -r "/backup/$suffix" "/data/restore/$target"
+      fi
+    done
+    printf "%s\n" "{\"source\":\"迁移备份\",\"by\":\"operator\",\"preparedAt\":$(date +%s)000}" > /data/restore/READY.json
     chown -R node:node /data
   '
 docker compose up -d
 ```
 
-**换服务器**：准备好代码和 `.env` 后，先还原备份，再启动服务。已有运行中的实例应保留原卷，确认新实例正常后再切换域名。
+**换服务器**：准备好代码和 `.env` 后，先准备恢复，再启动服务。启动时会校验并应用快照；恢复完成后用户必须重新登录，机器人主人也要重新生成令牌并配置 webhook。已有运行中的实例应保留原卷，确认新实例正常后再切换域名。
 
 ### 直接用 Node 运行
 
@@ -225,7 +231,7 @@ npm start            # 后端同时托管前端页面，监听 3000
 
 用上面的 Nginx 配置反代；直接运行 Node 时，可以设置 `HOST=127.0.0.1 TRUST_PROXY=1`，只接收本机反代请求。
 
-需要长期运行可以用 `pm2 start npm --name forum -- start` 或 systemd。备份用 `npm run backup`，并复制 `DATA_DIR`（默认 `server/data`）下的 `uploads/` 和 `videos/`。
+需要长期运行可以用 `pm2 start npm --name forum -- start` 或 systemd。执行 `npm run backup` 后，复制 `DATA_DIR/backups/` 中的整套快照。直接运行 Node 时，后台恢复只准备数据并提示手动重启；只有确认进程管理器会自动拉起服务时，才设置 `BACKUP_AUTO_RESTART=1`。
 
 ### 环境变量
 
@@ -244,6 +250,8 @@ npm start            # 后端同时托管前端页面，监听 3000
 | `VIDEO_ACCOUNT_LIMIT_BYTES` / `VIDEO_SITE_LIMIT_BYTES` | 单账号 / 全站视频累计配额，默认 2 GiB / 30 GiB；每人每天最多传 20 个 |
 | `VIDEO_CONCURRENCY` | 同时转码几个视频，默认 1（小服务器别调大） |
 | `FFMPEG_PATH` / `FFPROBE_PATH` | ffmpeg 的位置，默认从 PATH 里找。Docker 镜像已经自带；直接用 Node 运行要自己装（`apt install ffmpeg`）。找不到时发帖框不显示视频选项 |
+| `BACKUP_KEY` | 可选，32 字节的 base64 备份加密密钥；不填则生成 `DATA_DIR/backup.key`。异地恢复需要原密钥 |
+| `BACKUP_AUTO_RESTART=1` | 背后有自动拉起服务的进程管理器时使用；标准 Compose 默认启用 |
 | `SMTP_HOST` / `MAIL_FROM` | 可选；同时配置后才允许邮箱验证 |
 | `SMTP_PORT` / `SMTP_SECURE` | 默认 587，要求 STARTTLS；465 默认隐式 TLS，也可显式设置 `SMTP_SECURE=1` |
 | `SMTP_USER` / `SMTP_PASS` | SMTP 认证，要么同时设置，要么留空 |
@@ -254,7 +262,7 @@ npm start            # 后端同时托管前端页面，监听 3000
 
 每张图片按原图大小的两倍计入配额（最低 4 KiB），包含缩略图预留；历史图片计入全站配额。服务启动时及每小时清理超过保留时间且不再被帖子、个人资料或吧头像引用的文件。图片备份无需包含 `uploads/.thumbs/`，缩略图可重新生成。
 
-`npm run backup` 为数据库制作快照，并在需要时生成同名 `.key` 和 `.dm-uploads`。恢复时先停服务，将它们还原为 `forum.db`、`account-security.key`（权限 `0600`）和 `dm-uploads/`；普通 `uploads/` 和视频 `videos/` 仍需另行备份。
+`npm run backup` 制作数据库和引用文件的本机快照。文件按需分放在同名 `.key`、`.dm-uploads`、`.group-uploads`、`.uploads`、`.videos`，它们不会随线上原文件清理而消失。恢复时会校验所需的密钥和文件，不会把缺文件的快照标为就绪。启动前会用相同格式备份现有数据，应用恢复后的数据库前会撤销其中原有的会话、机器人令牌和 webhook。
 
 ### 视频
 

@@ -15,6 +15,12 @@
   padding: 8px 10px;
   border-radius: 10px;
 }
+.admin-card.admin-load-error {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
 .backup-num {
   display: flex;
   flex-direction: column;
@@ -74,6 +80,7 @@
 }
 .backup-modal .row-btns {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .btn.danger-fill {

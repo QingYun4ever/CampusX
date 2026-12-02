@@ -43,7 +43,7 @@ export async function backupRoutes(app: FastifyInstance) {
 
   app.post('/admin/backups/run', { config: { rateLimit: { max: 6, timeWindow: '10 minutes' } } }, async (req) => {
     const user = admin(req);
-    const status = await runBackup(`手动（@${user.username}）`);
+    const status = await wrap(() => runBackup(`手动（@${user.username}）`));
     if (!status.lastOk) throw new HttpError(500, `备份失败：${status.lastError}`);
     return status;
   });
@@ -79,7 +79,7 @@ export async function backupRoutes(app: FastifyInstance) {
     const body = parse(restoreSchema, req.body);
     await confirmPassword(user.id, body.password);
     const r = await wrap(() => prepareRestore({ type: body.type, name: body.name, key: body.key || undefined }, `@${user.username}`));
-    restartForRestore();
-    return { ok: true, users: r.users };
+    const restartScheduled = restartForRestore();
+    return { ok: true, users: r.users, restartScheduled, serverStartedAt: performance.timeOrigin };
   });
 }

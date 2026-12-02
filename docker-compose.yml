@@ -10,6 +10,8 @@ services:
     environment:
       # 仅在可信 Nginx 反代后面启用，以便按访客 IP 限流
       TRUST_PROXY: ${TRUST_PROXY:-1}
+      # 此服务配置了 restart，允许准备好恢复后退出并由 Compose 拉起。
+      BACKUP_AUTO_RESTART: ${BACKUP_AUTO_RESTART:-1}
     volumes:
       - data:/data
     ports:

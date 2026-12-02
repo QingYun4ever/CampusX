@@ -100,7 +100,10 @@ const PUBLIC_API = [
 app.addHook('preHandler', async (req) => {
   const url = req.url.split('?')[0];
   // 机器人接口用地址里的 token 认证（bots.ts）
-  if (/^\/api\/bot\d+:/.test(url)) return;
+  if (/^\/api\/bot\d+:/.test(url)) {
+    checkMaintenance(req);
+    return;
+  }
   if (url.startsWith('/api/') && !PUBLIC_API.includes(url) && !req.user) {
     throw new HttpError(401, '请先登录');
   }
@@ -122,7 +125,10 @@ app.setErrorHandler((err: FastifyError | HttpError, req, reply) => {
 
 await app.register(
   async (api) => {
-    api.get('/health', async () => ({ ok: true, time: now() }));
+    api.get('/health', async (_req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return { ok: true, time: now(), serverStartedAt: performance.timeOrigin };
+    });
     await api.register(authRoutes);
     await api.register(securityRoutes);
     await api.register(postRoutes);

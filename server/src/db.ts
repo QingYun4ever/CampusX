@@ -948,6 +948,23 @@ CREATE INDEX IF NOT EXISTS idx_bot_jobs_bot ON bot_jobs(bot_id);
 // 机器人发的私信可以带按钮（Telegram 的 inline keyboard / reply keyboard），也能被机器人改
 addColumn('dm_messages', 'markup', 'TEXT');
 addColumn('dm_messages', 'edited_at', 'INTEGER');
+// 每条消息保留最后一次变更的序号；全局计数不随消息删行而回退。
+addColumn('dm_messages', 'mutation_version', 'INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS dm_mutation_clock (
+  id      INTEGER PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO dm_mutation_clock (id, version) VALUES (1, 0);
+CREATE INDEX IF NOT EXISTS idx_dm_mutations ON dm_messages(sender_id, recipient_id, mutation_version)
+  WHERE mutation_version > 0;
+CREATE TRIGGER IF NOT EXISTS dm_message_mutated AFTER UPDATE OF edited_at, deleted ON dm_messages
+WHEN NEW.deleted <> OLD.deleted OR NEW.deleted = 0
+BEGIN
+  UPDATE dm_mutation_clock SET version = version + 1 WHERE id = 1;
+  UPDATE dm_messages SET mutation_version = (SELECT version FROM dm_mutation_clock WHERE id = 1) WHERE id = NEW.id;
+END;
+`);
 db.exec(`
 CREATE TABLE IF NOT EXISTS bot_ai_usage (
   bot_id  INTEGER NOT NULL,

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { db, get, run } from './db.ts';
 
 const env = (k: string) => process.env[k]?.trim() || '';
@@ -75,9 +76,10 @@ CREATE TABLE IF NOT EXISTS remote_media_usage (
 
 const sha256 = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
 const hmac = (key: crypto.BinaryLike, s: string) => crypto.createHmac('sha256', key).update(s).digest();
-/** S3 的路径编码：除了 unreserved 字符和 / 都要编码 */
-const encodePath = (p: string) =>
-  p.split('/').map((s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)).join('/');
+/** S3 的 URI 编码：除了 unreserved 字符都要编码；路径保留 / */
+const encodeComponent = (s: string) =>
+  encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const encodePath = (p: string) => p.split('/').map(encodeComponent).join('/');
 
 interface S3Request {
   method: 'PUT' | 'DELETE' | 'HEAD' | 'GET' | 'POST';
@@ -87,6 +89,10 @@ interface S3Request {
   body?: { file: string; size: number } | Buffer;
   /** 要原样的二进制响应（下载备份） */
   raw?: boolean;
+  /** 把成功的下载直接写到新文件，不在内存中缓冲 */
+  downloadTo?: string;
+  /** 目录响应必须完整，超出上限则报错而不是截断 */
+  listing?: boolean;
 }
 
 /** 限速：所有上传共用一个令牌桶 */
@@ -112,7 +118,7 @@ function s3(req: S3Request): Promise<{ status: number; headers: http.IncomingHtt
   const day = amzDate.slice(0, 8);
   const pathname = encodePath(`/${r.bucket}/${r.prefix}${req.key}`);
   const query = Object.entries(req.query ?? {})
-    .map(([k, v]) => [encodeURIComponent(k), encodeURIComponent(v)])
+    .map(([k, v]) => [encodeComponent(k), encodeComponent(v)])
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([k, v]) => `${k}=${v}`)
     .join('&');
@@ -146,15 +152,46 @@ function s3(req: S3Request): Promise<{ status: number; headers: http.IncomingHtt
       headers,
       timeout: 120_000,
     }, (res) => {
+      const status = res.statusCode ?? 0;
+      if (status === 200 && req.downloadTo !== undefined) {
+        const file = req.downloadTo;
+        const stream = fs.createWriteStream(file, { flags: 'wx', mode: 0o600 });
+        let created = false;
+        stream.once('open', () => { created = true; });
+        void pipeline(res, stream).then(
+          () => resolve({ status, headers: res.headers, body: '', buffer: Buffer.alloc(0) }),
+          async (error) => {
+            if (created) await fs.promises.rm(file, { force: true }).catch(() => {});
+            reject(error);
+          },
+        );
+        return;
+      }
       const chunks: Buffer[] = [];
+      const listing = req.listing && status === 200;
+      // S3 单页最多 1000 个对象，键名最长 1024 字节，XML 转义还会增加长度。
+      const limit = (listing ? 16 * 1024 : 256) * 1024;
       let size = 0;
       res.on('data', (c: Buffer) => {
         size += c.length;
-        if (req.raw || size <= 256 * 1024) chunks.push(c);
+        if (listing && size > limit) {
+          res.destroy(new Error('对象存储目录响应过大'));
+          return;
+        }
+        if (req.raw || size <= limit) chunks.push(c);
       });
       res.on('end', () => {
+        if (listing && !res.complete) {
+          reject(new Error('对象存储目录响应不完整'));
+          return;
+        }
         const buffer = Buffer.concat(chunks);
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: req.raw ? '' : buffer.toString('utf8'), buffer });
+        try {
+          const body = req.raw ? '' : listing ? new TextDecoder('utf-8', { fatal: true }).decode(buffer) : buffer.toString('utf8');
+          resolve({ status, headers: res.headers, body, buffer });
+        } catch (e) {
+          reject(e);
+        }
       });
       res.on('error', reject);
     });
@@ -452,6 +489,116 @@ export function objectStoreStats() {
 
 /* ---------------- 备份用：私有对象（不加 public-read） ---------------- */
 
+function invalidListing(): never {
+  throw new Error('对象存储返回了无效的 ListObjectsV2 XML');
+}
+
+// S3's XML vocabulary is small; accept only built-in XML entities, never DTDs.
+const invalidXmlChar = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+function decodeXml(text: string) {
+  return text.replace(/&(?:amp;|lt;|gt;|apos;|quot;|#(?:[0-9]+|x[0-9a-fA-F]+);)?/g, (entity) => {
+    switch (entity) {
+      case '&amp;': return '&';
+      case '&lt;': return '<';
+      case '&gt;': return '>';
+      case '&apos;': return "'";
+      case '&quot;': return '"';
+      case '&': return invalidListing();
+    }
+    const hex = entity[2] === 'x';
+    const code = Number.parseInt(entity.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
+    if (code > 0x10FFFF) invalidListing();
+    const char = String.fromCodePoint(code);
+    if (invalidXmlChar.test(char)) invalidListing();
+    return char;
+  });
+}
+
+type ListedObject = { key: string; size: number; modified: number };
+function appendListingPage(xml: string, prefix: string, baseLength: number, out: ListedObject[]) {
+  if (invalidXmlChar.test(xml)) invalidListing();
+  // XML normalizes literal CR/CRLF, but not CRs written as character references.
+  xml = xml.replace(/\r\n?/g, '\n');
+  const declaration = /^<\?xml[ \t\n]+version[ \t\n]*=[ \t\n]*(?:"1\.0"|'1\.0')(?:[ \t\n]+encoding[ \t\n]*=[ \t\n]*(?:"[Uu][Tt][Ff]-8"|'[Uu][Tt][Ff]-8'))?(?:[ \t\n]+standalone[ \t\n]*=[ \t\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\n]*\?>/.exec(xml);
+  const token = /([^<]+)|<!--((?:[^-]|-(?!-))*)-->|<!\[CDATA\[([\s\S]*?)\]\]>|<(\/?)([A-Za-z_][\w.:-]*)((?:[ \t\n]+[A-Za-z_][\w.:-]*[ \t\n]*=[ \t\n]*(?:"[^"<]*"|'[^'<]*'))*)[ \t\n]*(\/?)>/y;
+  const attribute = /([A-Za-z_][\w.:-]*)[ \t\n]*=[ \t\n]*(?:"([^"]*)"|'([^']*)')/g;
+  const whitespace = /^[ \t\n]*$/;
+  const root = new Map<string, string>();
+  let object: Map<string, string> | undefined;
+  const stack: { name: string; container?: boolean; field?: Map<string, string>; text: string }[] = [];
+  let namespace = '';
+  let seenRoot = false;
+  const initialCount = out.length;
+  let pos = declaration?.[0].length ?? 0;
+  while (pos < xml.length) {
+    token.lastIndex = pos;
+    const match = token.exec(xml);
+    if (!match) invalidListing();
+    pos = token.lastIndex;
+    const [, text, comment, cdata, closing, name, attrs, selfClosing] = match;
+    if (comment !== undefined) continue;
+    const parent = stack.at(-1);
+    if (text !== undefined || cdata !== undefined) {
+      if ((!parent && (text === undefined || !whitespace.test(text))) || text?.includes(']]>')) invalidListing();
+      const value = text === undefined ? cdata : decodeXml(text);
+      if ((!parent || parent.container) && !whitespace.test(value)) invalidListing();
+      if (parent?.field) parent.text += value;
+      continue;
+    }
+    if (closing) {
+      if (!parent || parent.name !== name || attrs || selfClosing) invalidListing();
+    } else {
+      if (parent?.field || stack.length >= 32) invalidListing();
+      if (attrs) {
+        const names = new Set<string>();
+        for (const [, key, doubleQuoted, singleQuoted] of attrs.matchAll(attribute)) {
+          if (names.has(key)) invalidListing();
+          names.add(key);
+          decodeXml(doubleQuoted ?? singleQuoted);
+        }
+      }
+      if (!parent) {
+        const rootName = /^(?:([A-Za-z_][\w.-]*:)?)ListBucketResult$/.exec(name);
+        if (seenRoot || !rootName) invalidListing();
+        seenRoot = true;
+        namespace = rootName[1] ?? '';
+        stack.push({ name, container: true, text: '' });
+      } else {
+        const local = name.startsWith(namespace) ? name.slice(namespace.length) : '';
+        const contents = stack.length === 1 && local === 'Contents';
+        if (contents) object = new Map();
+        const field = stack.length === 1 && /^(?:IsTruncated|NextContinuationToken|KeyCount)$/.test(local) ? root
+          : stack.length === 2 && parent.name === `${namespace}Contents` && /^(?:Key|Size|LastModified)$/.test(local) ? object
+          : undefined;
+        stack.push({ name, container: contents, field, text: '' });
+      }
+      if (!selfClosing) continue;
+    }
+    const node = stack.pop()!;
+    if (node.field) {
+      if (node.field.has(node.name)) invalidListing();
+      node.field.set(node.name, node.text);
+    }
+    if (object && stack.length === 1 && node.name === `${namespace}Contents`) {
+      const key = object.get(`${namespace}Key`);
+      const sizeText = object.get(`${namespace}Size`)?.trim() ?? '';
+      const size = Number(sizeText);
+      const modified = Date.parse(object.get(`${namespace}LastModified`)?.trim() ?? '');
+      if (!key?.startsWith(prefix) || key.length <= baseLength || !/^\d+$/.test(sizeText)
+        || !Number.isSafeInteger(size) || !Number.isFinite(modified) || out.length - initialCount >= 1000) invalidListing();
+      out.push({ key: key.slice(baseLength), size, modified });
+      object = undefined;
+    }
+  }
+  const truncated = root.get(`${namespace}IsTruncated`)?.trim();
+  const count = root.get(`${namespace}KeyCount`)?.trim();
+  const next = root.get(`${namespace}NextContinuationToken`);
+  if (!seenRoot || stack.length || (truncated !== 'true' && truncated !== 'false')
+    || (count !== undefined && (!/^\d+$/.test(count) || Number(count) !== out.length - initialCount))
+    || (truncated === 'true' ? !next : next !== undefined)) invalidListing();
+  return next;
+}
+
 /**
  * 备份文件放在同一个存储桶的 backups/ 下。注意存储桶设了匿名只读的策略，知道名字就能下载，
  * 所以备份在传上来之前已经加密（backup.ts），这里只负责传输。
@@ -462,35 +609,45 @@ export const backupRemote = {
     const r = await s3({ method: 'PUT', key, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }, body });
     if (r.status !== 200) throw new Error(`上传失败：${errorOf(r)}`);
   },
+  async putFile(key: string, file: string) {
+    const stat = await fs.promises.stat(file);
+    if (!stat.isFile() || !stat.size) throw new Error('本机文件不存在或是空的');
+    const r = await s3({
+      method: 'PUT',
+      key,
+      headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
+      body: { file, size: stat.size },
+    });
+    if (r.status !== 200) throw new Error(`上传失败：${errorOf(r)}`);
+  },
   async get(key: string) {
     const r = await s3({ method: 'GET', key, raw: true });
     if (r.status !== 200) throw new Error(r.status === 404 ? '对象存储里没有这个文件' : `下载失败：${r.status}`);
     return r.buffer;
+  },
+  async getFile(key: string, file: string) {
+    const r = await s3({ method: 'GET', key, downloadTo: file });
+    if (r.status !== 200) throw new Error(r.status === 404 ? '对象存储里没有这个文件' : `下载失败：${r.status}`);
   },
   async exists(key: string) {
     const r = await s3({ method: 'HEAD', key });
     return r.status === 200;
   },
   async list(prefix: string) {
-    const out: { key: string; size: number; modified: number }[] = [];
-    let token = '';
+    const out: ListedObject[] = [];
+    const seen = new Set<string>();
+    let token: string | undefined;
     const base = remote!.prefix;
+    const remotePrefix = base + prefix;
     for (let i = 0; i < 50; i++) {
-      const r = await s3({ method: 'GET', key: '', query: { 'list-type': '2', prefix: base + prefix, 'max-keys': '1000', ...(token ? { 'continuation-token': token } : {}) } });
+      const r = await s3({ method: 'GET', key: '', listing: true, query: { 'list-type': '2', prefix: remotePrefix, 'max-keys': '1000', ...(token ? { 'continuation-token': token } : {}) } });
       if (r.status !== 200) throw new Error(`列目录失败：${errorOf(r)}`);
-      for (const m of r.body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
-        const key = /<Key>([^<]+)<\/Key>/.exec(m[1])?.[1]?.replace(/&amp;/g, '&');
-        if (!key) continue;
-        out.push({
-          key: key.slice(base.length),
-          size: Number(/<Size>(\d+)<\/Size>/.exec(m[1])?.[1] ?? 0),
-          modified: Date.parse(/<LastModified>([^<]+)<\/LastModified>/.exec(m[1])?.[1] ?? '') || 0,
-        });
-      }
-      token = /<NextContinuationToken>([^<]+)</.exec(r.body)?.[1] ?? '';
-      if (!token) break;
+      token = appendListingPage(r.body, remotePrefix, base.length, out);
+      if (token === undefined) return out;
+      if (seen.has(token)) throw new Error('对象存储目录分页游标未前进');
+      seen.add(token);
     }
-    return out;
+    throw new Error('对象存储目录分页超出上限');
   },
   del: (key: string) => deleteObject(key),
 };

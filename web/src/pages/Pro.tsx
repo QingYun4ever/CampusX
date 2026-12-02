@@ -5,7 +5,7 @@ import { Bot, CalendarCheck, Check, Heart, Palette, Sparkles, Undo2 } from 'luci
 import { CrystalAmount } from '../components/Crystal';
 import { NameText, ProBadge } from '../components/ProName';
 import { Avatar, Empty, Field, Spinner, toast, TopBar } from '../components/ui';
-import { api, type AvatarDecoration, type ProStatus, type User, type Wallet } from '../lib/api';
+import { api, ApiError, type AvatarDecoration, type ProStatus, type User, type Wallet } from '../lib/api';
 import { useAuth, useMe } from '../lib/auth';
 import { useSetWallet, useWallet } from '../lib/crystals';
 import { DECORATIONS } from '../lib/decorations';
@@ -33,7 +33,9 @@ export function ProPage() {
     if (!confirm(`用 ${p.price} 颗紫水晶${p.active ? '续费' : '开通'} ${p.days} 天 Pro？`)) return;
     setBusy(true);
     try {
-      const r = await api<{ pro: ProStatus; wallet: Wallet; user: User }>('/me/pro/buy', { method: 'POST', body: {} });
+      const r = await api<{ pro: ProStatus; wallet: Wallet; user: User }>('/me/pro/buy', {
+        method: 'POST', body: { price: p.price, days: p.days },
+      });
       qc.setQueryData(['pro'], r.pro);
       setWallet(r.wallet);
       setUser({ ...me, ...r.user });
@@ -41,6 +43,7 @@ export function ProPage() {
       toast(p.active ? `已续费，到期时间 ${fullTime(r.pro.until!)}` : '已开通 Pro');
     } catch (e) {
       toast((e as Error).message, 'error');
+      if (e instanceof ApiError && e.data.code === 'PRO_QUOTE_CHANGED') await q.refetch();
     } finally {
       setBusy(false);
     }

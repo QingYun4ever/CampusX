@@ -103,10 +103,7 @@ export function resolveTarget(id: number, meId: number) {
   return p;
 }
 
-/**
- * 发帖 / 回复。机器人（bots.ts）定时发帖也走这里，审核、话题、活动这些都一样。
- */
-export async function createPost(user: SessionUser, raw: unknown) {
+async function writePost(user: { id: number; role: string }, raw: unknown, botBoard?: { id: number; authorize: () => void }) {
   const body = parse(createSchema, raw);
   const content = body.content.trim();
   if (body.parentId && body.quoteOfId) throw new HttpError(400, '引用和回复不能同时使用');
@@ -117,7 +114,7 @@ export async function createPost(user: SessionUser, raw: unknown) {
   const emojis = postEmojiFiles(content);
   assertEmojis(emojis);
 
-  let boardId: number | null = null;
+  let boardId: number | null = botBoard?.id ?? null;
   let parent: { id: number; author_id: number; root_id: number | null; board_id: number | null } | undefined;
   if (body.parentId) {
     const target = resolveTarget(body.parentId, user.id);
@@ -147,6 +144,7 @@ export async function createPost(user: SessionUser, raw: unknown) {
   const t = now();
   const tags = extractTags(content, body.tags);
   const id = tx(() => {
+    botBoard?.authorize();
     // 审核要等一会儿：写入前再查一次，这段时间里可能被楼主拉黑了
     if (parent) assertCanInteract(user.id, parent.author_id);
     consumeDraftUploads(body.images, user.id, imageLimit, snapshots);
@@ -188,6 +186,30 @@ export async function createPost(user: SessionUser, raw: unknown) {
     const warnings = warnAuthor(id, verdict!.reason);
     throw new HttpError(422, `没有发出去：${verdict!.reason}`, { moderation: { reason: verdict!.reason, warnings } });
   }
+  return id;
+}
+
+/** 机器人继续以自己名义发帖，只继承它当前主人对目标吧的管理权限。 */
+export function assertBotMayPost(botId: number, boardId: number) {
+  const owner = get<{ id: number; role: string }>(
+    `SELECT u.id, u.role FROM bots b JOIN users u ON u.id = b.owner_id
+     JOIN boards target ON target.id = $board WHERE b.user_id = $bot AND b.disabled = 0`,
+    { board: boardId, bot: botId },
+  );
+  if (!owner || !boardRole(boardId, owner)) throw new HttpError(403, '只能发到主人管理的吧');
+}
+
+export function createBotPost(botId: number, boardId: number, content: string, images: string[], checkBot: () => void) {
+  const authorize = () => {
+    checkBot();
+    assertBotMayPost(botId, boardId);
+  };
+  authorize();
+  return writePost({ id: botId, role: 'bot' }, { content, images }, { id: boardId, authorize });
+}
+
+export async function createPost(user: SessionUser, raw: unknown) {
+  const id = await writePost(user, raw);
   const post = postById(id, user.id);
   // 参加了活动：告诉前端已经提交审核
   const eventEntries = all<{ title: string; reward: number }>(

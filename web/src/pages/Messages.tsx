@@ -25,7 +25,7 @@ import { useBlockToggle } from '../components/Safety';
 import { emojiText } from '../lib/customEmoji';
 import { Avatar, Empty, Modal, Spinner, toast, Verified } from '../components/ui';
 import { isAndroid } from '../lib/android';
-import { api, type BotInfo, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
+import { api, WEB_ORIGIN, type BotInfo, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { useEscape } from '../lib/escape';
 import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './DmImage';
@@ -250,19 +250,33 @@ function ChatList({ active, activeGroup }: { active?: string; activeGroup?: numb
 const MESSAGE_MAX_LENGTH = 2000;
 type ChatMessage = DmMessage & { localImages?: File[] };
 
-const recalled = (m: ChatMessage): ChatMessage => ({ ...m, deleted: true, content: '', images: [], localImages: undefined });
+const recalled = (m: ChatMessage): ChatMessage => ({ ...m, deleted: true, content: '', images: [], markup: null, localImages: undefined });
 
 /** 已发出的按 id 排序，发送中 / 失败的放在最后 */
 const normalize = (list: ChatMessage[]) => [
   ...list.filter((m) => !m.pending && !m.failed).sort((a, b) => a.id - b.id),
   ...list.filter((m) => m.pending || m.failed),
 ];
-function merge(list: ChatMessage[], incoming: DmMessage[]) {
+function merge(list: ChatMessage[], incoming: DmMessage[], edited: DmMessage[] = [], deletedIds: number[] = []) {
   const byId = new Map(list.map((m) => [m.id, m]));
-  for (const m of incoming) {
-    if (!byId.has(m.id) || m.deleted) byId.set(m.id, m.deleted ? recalled(m) : m);
+  let changed = false;
+  const update = (m: DmMessage, existing: ChatMessage | undefined) => {
+    if (existing?.deleted || (existing && !m.deleted && m.mutationVersion <= existing.mutationVersion)) return;
+    byId.set(m.id, m.deleted ? recalled(m) : m);
+    changed = true;
+  };
+  for (const m of incoming) update(m, byId.get(m.id));
+  for (const m of edited) {
+    const existing = byId.get(m.id);
+    if (existing) update(m, existing);
   }
-  return normalize([...byId.values()]);
+  for (const id of deletedIds) {
+    const existing = byId.get(id);
+    if (!existing || existing.deleted) continue;
+    byId.set(id, recalled(existing));
+    changed = true;
+  }
+  return changed ? normalize([...byId.values()]) : list;
 }
 
 type Ctx = { id: number; x: number; y: number } | null;
@@ -292,8 +306,11 @@ function ChatView({ username }: { username: string }) {
   const loadingOlder = useRef(false);
   // 发送响应可能先收到更大的 id；轮询只推进自己读过的游标。
   const pollCursor = useRef(0);
+  const mutationCursor = useRef(0);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const acknowledgedBot = useRef<string | null>(null);
   const isBot = peer?.role === 'bot' && !!peer.appBot;
+  const isBlocked = !!(block?.iBlocked || block?.blockedMe);
   const botInfo = useQuery({
     queryKey: ['bot-info', username],
     queryFn: () => api<BotInfo>(`/bots/info/${username}`),
@@ -319,6 +336,7 @@ function ChatView({ username }: { username: string }) {
       .then((r) => {
         if (!alive) return;
         pollCursor.current = r.messages.at(-1)?.id ?? 0;
+        mutationCursor.current = r.mutationCursor;
         setPeer(r.peer);
         setBlock(r.block);
         setMsgs(r.messages);
@@ -339,26 +357,23 @@ function ChatView({ username }: { username: string }) {
     let alive = true;
     let polling = false;
     const tick = async () => {
-      if (polling || document.visibilityState === 'hidden') return;
+      if (polling) return;
       polling = true;
       try {
-        const r = await api<ChatPage>(`/dm/with/${username}?after=${pollCursor.current}`);
-        if (!alive) return;
-        pollCursor.current = r.messages.at(-1)?.id ?? pollCursor.current;
-        setPeer(r.peer);
-        setBlock(r.block);
-        setReadUpTo(r.peerReadUpTo);
-        if (r.messages.length) {
-          setMsgs((m) => merge(m, r.messages));
+        // 不在旧消息加载期间推进游标：否则可能漏掉尚未加载的消息的变更。
+        while (alive && !loadingOlder.current && document.visibilityState !== 'hidden') {
+          const r = await api<ChatPage>(`/dm/with/${username}?after=${pollCursor.current}&mutationsAfter=${mutationCursor.current}`);
+          if (!alive || loadingOlder.current) return;
+          pollCursor.current = r.messages.at(-1)?.id ?? pollCursor.current;
+          mutationCursor.current = r.mutationCursor;
+          setPeer(r.peer);
+          setBlock(r.block);
+          setReadUpTo(r.peerReadUpTo);
+          if (r.messages.length || r.edited.length || r.deletedIds.length) {
+            setMsgs((m) => merge(m, r.messages, r.edited, r.deletedIds));
+          }
           if (r.messages.some((x) => x.senderId !== me.id)) markRead();
-        }
-        if (r.edited?.length) {
-          const ed = new Map(r.edited.map((x) => [x.id, x]));
-          setMsgs((m) => (m.some((x) => ed.has(x.id) && ed.get(x.id)!.editedAt !== x.editedAt) ? m.map((x) => ed.get(x.id) ?? x) : m));
-        }
-        if (r.deletedIds.length) {
-          const del = new Set(r.deletedIds);
-          setMsgs((m) => (m.some((x) => del.has(x.id) && !x.deleted) ? m.map((x) => (del.has(x.id) ? recalled(x) : x)) : m));
+          if (!r.hasMoreMutations) break;
         }
       } catch {
         /* 网络抖动，下次再试 */
@@ -413,10 +428,35 @@ function ChatView({ username }: { username: string }) {
     }
   };
 
+  const confirmBotInteraction = () => {
+    if (!isBot || !peer) return true;
+    const key = `txq_bot_disclosure:${WEB_ORIGIN}:${me.id}:${peer.id}`;
+    if (acknowledgedBot.current === key) return true;
+    try {
+      if (localStorage.getItem(key) === '1') return true;
+    } catch {
+      /* 禁止本地存储时，在本次打开的对话中记住确认。 */
+    }
+    if (!window.confirm(
+      `与机器人 @${peer.username} 互动前请注意：\n\n` +
+      '消息文字、图片张数、你的账号标识和按钮操作，可能通过 Webhook（自动转发）或机器人接口交给运营者的外部服务。' +
+      '启用 AI 回复时，近期对话文字可能发送给第三方 AI 服务。\n\n' +
+      '请不要发送密码、验证码或其他敏感信息。是否继续？',
+    )) return false;
+    acknowledgedBot.current = key;
+    try {
+      localStorage.setItem(key, '1');
+    } catch {
+      /* 本次对话已记住确认。 */
+    }
+    return true;
+  };
+
   const send = async (retry?: ChatMessage, quick?: string) => {
+    if (!peer || isBlocked) return;
     const text = retry ? retry.content : quick ?? draft.trim();
     const attachments = retry ? retry.localImages : quick ? undefined : files;
-    if (!text && !attachments?.length) return;
+    if ((!text && !attachments?.length) || !confirmBotInteraction()) return;
     if (!retry && quick == null) {
       setDraft('');
       setFiles([]);
@@ -430,6 +470,7 @@ function ChatView({ username }: { username: string }) {
       localImages: attachments?.length ? attachments : undefined,
       deleted: false,
       createdAt: retry?.createdAt ?? Date.now(),
+      mutationVersion: 0,
       pending: true,
     };
     stick.current = true;
@@ -452,10 +493,12 @@ function ChatView({ username }: { username: string }) {
 
   /** 点了机器人消息下面的按钮 */
   const press = async (m: DmMessage, b: { text: string; data?: string; url?: string }) => {
+    if (!isBot || isBlocked) return;
     if (b.url) {
       window.open(b.url, '_blank', 'noopener');
       return;
     }
+    if (b.data === undefined || !confirmBotInteraction()) return;
     try {
       const r = await api<{ text: string; alert: boolean }>(`/dm/messages/${m.id}/callback`, { body: { data: b.data } });
       if (r.text) (r.alert ? alert(r.text) : toast(r.text));
@@ -467,7 +510,7 @@ function ChatView({ username }: { username: string }) {
   const replyKeyboard = (() => {
     if (!isBot) return null;
     for (let i = msgs.length - 1; i >= 0; i--) {
-      const mk = msgs[i].senderId !== me.id ? msgs[i].markup : null;
+      const mk = !msgs[i].deleted && msgs[i].senderId !== me.id ? msgs[i].markup : null;
       if (mk?.removeKeyboard) return null;
       if (mk?.keyboard?.length) return mk.keyboard;
     }
@@ -599,7 +642,7 @@ function ChatView({ username }: { username: string }) {
             {isBot ? (
               <>
                 <span>{peer?.bio || '这是一个机器人。'}</span>
-                <button className="btn btn-primary" onClick={() => void send(undefined, '/start')}>开始</button>
+                <button type="button" className="btn btn-primary" disabled={isBlocked} onClick={() => void send(undefined, '/start')}>开始</button>
               </>
             ) : (
               <span>还没有消息，打个招呼吧 👋</span>
@@ -647,7 +690,7 @@ function ChatView({ username }: { username: string }) {
                             {m.markup.inline.map((row, ri) => (
                               <div className="dm-inline-row" key={ri}>
                                 {row.map((b, bi) => (
-                                  <button type="button" key={bi} onClick={() => void press(m, b)}>
+                                  <button type="button" key={bi} disabled={isBlocked} onClick={() => void press(m, b)}>
                                     {b.text}
                                     {b.url && <ExternalLink size={12} />}
                                   </button>
@@ -663,7 +706,7 @@ function ChatView({ username }: { username: string }) {
                       {hm(m.createdAt)}
                       {mine &&
                         (m.failed ? (
-                          <button className="dm-retry" onClick={() => send(m)} title="发送失败，点击重试" aria-label="重试">
+                          <button className="dm-retry" disabled={isBlocked} onClick={() => send(m)} title="发送失败，点击重试" aria-label="重试">
                             <AlertCircle size={14} />
                           </button>
                         ) : m.pending ? (

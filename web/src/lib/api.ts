@@ -491,6 +491,7 @@ export interface DmMessage {
   /** 机器人消息上的按钮 */
   markup?: BotMarkup | null;
   editedAt?: number | null;
+  mutationVersion: number;
 }
 export interface BotMarkup {
   inline?: { text: string; data?: string; url?: string }[][];
@@ -500,7 +501,7 @@ export interface BotMarkup {
 export interface Conversation {
   peer: DmUser;
   unread: number;
-  last: DmMessage & { read: boolean };
+  last: Omit<DmMessage, 'mutationVersion'> & { read: boolean };
 }
 export interface ChatPage {
   peer: DmUser;
@@ -508,8 +509,10 @@ export interface ChatPage {
   hasMore: boolean;
   peerReadUpTo: number;
   deletedIds: number[];
-  /** 机器人刚改过的消息 */
-  edited?: DmMessage[];
+  edited: DmMessage[];
+  /** 私信编辑和撤回的独立轮询游标。 */
+  mutationCursor: number;
+  hasMoreMutations: boolean;
   block: { iBlocked: boolean; blockedMe: boolean };
 }
 
