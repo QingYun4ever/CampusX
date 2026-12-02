@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronRight, CircleHelp, Download, FileText, LogOut, Plus, Shield, Trash2 } from 'lucide-react';
+import { Bot, Check, ChevronRight, CircleHelp, Download, FileText, Gem, LogOut, Plus, Shield, Trash2 } from 'lucide-react';
 import { Switch, TopBar } from '../components/ui';
 import { isAndroid } from '../lib/android';
 import { useAuth, useMe } from '../lib/auth';
@@ -359,6 +359,22 @@ export function Settings() {
         </Link>
       )}
 
+      <Link to="/pro" className="list-link">
+        <Gem size={20} />
+        <span className="grow">
+          校墙 Pro
+          <span className="muted small">签到翻倍、专属头像框、名字颜色和头衔</span>
+        </span>
+        <ChevronRight size={18} className="muted" />
+      </Link>
+      <Link to="/bots" className="list-link">
+        <Bot size={20} />
+        <span className="grow">
+          我的机器人
+          <span className="muted small">自动回复、定时发图、开发者接口</span>
+        </span>
+        <ChevronRight size={18} className="muted" />
+      </Link>
       <BlockListRow />
       <UpdateRow />
       <Link to="/help" className="list-link">

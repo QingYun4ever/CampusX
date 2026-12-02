@@ -4,6 +4,7 @@ import { revokeCrystalsForPost } from './crystals.ts';
 import { eventRewardForPost } from './events.ts';
 import { HttpError } from './util.ts';
 import { videoDTO, type VideoDTO } from './videos.ts';
+import { proFields } from './pro.ts';
 
 /** 表情回应（Telegram 式）：每人每帖一个，换一个会替换掉之前的。前端的列表要和这里一致 */
 export const REACTIONS = [
@@ -63,6 +64,7 @@ SELECT p.id, p.author_id, p.board_id, p.parent_id, p.root_id, p.repost_of, p.con
   p.video, pv.width AS video_w, pv.height AS video_h, pv.duration_ms AS video_ms,
   p.like_count, p.reply_count, p.repost_count, p.view_count, p.tip_total, p.deleted, p.created_at, p.last_activity_at,
   u.username, u.display_name, u.avatar, u.avatar_decoration, u.role, u.class_name, u.verified, u.verified_note,
+  u.pro_until, u.name_color, u.name_font, u.pro_title, (u.bot_owner_id IS NOT NULL) AS app_bot,
   b.slug AS board_slug, b.name AS board_name, b.icon AS board_icon, b.level_titles AS board_level_titles,
   be.exp AS author_exp,
   EXISTS(SELECT 1 FROM board_members am WHERE am.board_id = p.board_id AND am.user_id = p.author_id) AS author_member,
@@ -114,6 +116,13 @@ export interface PostDTO {
     className: string;
     verified: boolean;
     verifiedNote: string;
+    /** Pro 会员和它的名字样式、头衔（过期后都是空的） */
+    pro: boolean;
+    nameColor: string;
+    nameFont: string;
+    proTitle: string;
+    /** 用户建的机器人 */
+    appBot: boolean;
     /** 作者在这条帖子所在吧里的身份 */
     boardRole: 'owner' | 'mod' | null;
     /** 作者在这条帖子所在吧里的等级；不在吧里的帖子、或者作者已经退出这个吧时为 null */
@@ -191,6 +200,8 @@ function serializeRow(r: Row, quotes: Map<number, QuotePreview>): PostDTO {
       className: r.class_name ?? '',
       verified: !!r.verified,
       verifiedNote: r.verified_note ?? '',
+      ...proFields(r),
+      appBot: !!r.app_bot,
       boardRole: (r.author_board_role as 'owner' | 'mod' | null) ?? null,
       level: r.board_id && r.author_member ? levelInfo(r.author_exp ?? 0, r.board_level_titles) : null,
       blocked: !!r.author_blocked,

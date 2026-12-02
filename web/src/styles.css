@@ -2297,6 +2297,10 @@ img.cemoji {
   border-radius: 4px;
   margin-left: 6px;
 }
+.profile-bot {
+  margin-top: 8px;
+  font-size: 14px;
+}
 .profile-meta {
   display: flex;
   flex-wrap: wrap;

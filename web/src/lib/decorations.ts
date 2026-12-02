@@ -4,7 +4,7 @@ import type { AvatarDecoration } from './api';
  * 头像光环和头像框（带图形、动画）。颜色写死在 identity.css 里，不跟随看的人自己选的强调色——
  * 同一个人的光环在所有人眼里应该是同一种颜色。
  */
-export const DECORATIONS: readonly { id: AvatarDecoration; name: string; description: string; frame?: boolean }[] = [
+export const DECORATIONS: readonly { id: AvatarDecoration; name: string; description: string; frame?: boolean; pro?: boolean }[] = [
   { id: '', name: '无装扮', description: '干干净净，只显示头像。' },
   { id: 'halo', name: '蓝色光环', description: '一圈清爽的天蓝色，一道亮光沿着圈走。' },
   { id: 'aurora', name: '极光', description: '青绿和紫色的光带缓缓流动。' },
@@ -22,4 +22,7 @@ export const DECORATIONS: readonly { id: AvatarDecoration; name: string; descrip
   { id: 'flame', name: '火焰', description: '一圈跳动的火苗。', frame: true },
   { id: 'thunder', name: '雷电', description: '蓝紫色的电光，闪电时不时劈一下。', frame: true },
   { id: 'crown', name: '皇冠', description: '头顶一顶金色小皇冠，闪着光。', frame: true },
+  { id: 'amethyst', name: '紫晶簇', description: 'Pro 专属。几簇紫水晶，晶面上有光扫过。', frame: true, pro: true },
+  { id: 'goldleaf', name: '鎏金枝', description: 'Pro 专属。一对鎏金橄榄枝托着头像。', frame: true, pro: true },
+  { id: 'galaxy', name: '星河', description: 'Pro 专属。一圈星尘绕着头像慢慢转。', frame: true, pro: true },
 ];

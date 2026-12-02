@@ -1,0 +1,89 @@
+.backup-status {
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.backup-status.ok {
+  background: color-mix(in srgb, #00ba7c 12%, transparent);
+}
+.backup-status.bad,
+.backup-err {
+  background: color-mix(in srgb, #f4212e 10%, transparent);
+  color: #f4212e;
+}
+.backup-err {
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+.backup-num {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 120px;
+}
+.backup-num input,
+.backup-num select {
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.admin-card .name svg {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.backup-list {
+  display: flex;
+  flex-direction: column;
+}
+.backup-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  flex-wrap: wrap;
+}
+.backup-item + .backup-item {
+  border-top: 1px solid var(--line);
+}
+.backup-item .grow {
+  min-width: 180px;
+  word-break: break-all;
+}
+.backup-item .tag {
+  margin-left: 6px;
+}
+.backup-modal {
+  padding-bottom: 8px;
+}
+.backup-modal p {
+  margin: 0;
+}
+.backup-key {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-all;
+  user-select: all;
+}
+.backup-modal .row-btns {
+  display: flex;
+  gap: 8px;
+}
+.btn.danger-fill {
+  background: #f4212e;
+  border-color: #f4212e;
+  color: #fff;
+}
+
+.backup-item .mono,
+.bot-input.mono,
+.bot-dev-state .mono {
+  letter-spacing: 0;
+}

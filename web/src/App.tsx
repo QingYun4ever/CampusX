@@ -38,6 +38,9 @@ const InvitePage = lazy(() => import('./pages/Invite').then(({ InvitePage }) => 
 const EventPage = lazy(() => import('./pages/Events').then(({ EventPage }) => ({ default: EventPage })));
 const EventsPage = lazy(() => import('./pages/Events').then(({ EventsPage }) => ({ default: EventsPage })));
 const Changelog = lazy(() => import('./pages/Changelog').then(({ Changelog }) => ({ default: Changelog })));
+const ProPage = lazy(() => import('./pages/Pro').then(({ ProPage }) => ({ default: ProPage })));
+const BotsPage = lazy(() => import('./pages/Bots').then(({ BotsPage }) => ({ default: BotsPage })));
+const BotEditor = lazy(() => import('./pages/Bots').then(({ BotEditor }) => ({ default: BotEditor })));
 const Games = lazy(() => import('./pages/Games').then(({ Games }) => ({ default: Games })));
 const GameRoom = lazy(() => import('./pages/Games').then(({ GameRoom }) => ({ default: GameRoom })));
 const Messages = lazy(() => import('./pages/Messages').then(({ Messages }) => ({ default: Messages })));
@@ -160,6 +163,9 @@ export function App() {
           <Route path="/stickers/:id" element={<StickerPackPage />} />
           <Route path="/stickers/:id/edit" element={<StickerPackEditor />} />
           <Route path="/crystals" element={<Crystals />} />
+          <Route path="/pro" element={<ProPage />} />
+          <Route path="/bots" element={<BotsPage />} />
+          <Route path="/bots/:id" element={<BotEditor />} />
           <Route path="/invite" element={<InvitePage />} />
           <Route path="/events" element={<EventsPage />} />
           <Route path="/events/:id" element={<EventPage />} />

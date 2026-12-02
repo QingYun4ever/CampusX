@@ -3,8 +3,9 @@
  * 紫水晶奖励「被别人认可」，用来解锁头像装扮、给好帖子打赏。
  *
  * - 每一笔都写进 crystal_log（只追加），users.crystals 是余额，两者在同一个事务里更新
- * - 赚：每日签到、被不同的人赞或回应（每天有上限）、新手任务、邀请同学（invites.ts）
- * - 花：解锁头像装扮、打赏、推流（boosts.ts）
+ * - 赚：每日签到、被不同的人赞或回应（每天有上限）、新手任务、每日任务、邀请同学（invites.ts）
+ * - 花：解锁头像装扮、打赏、推流（boosts.ts）、开通 Pro（pro.ts）、创建吧、补签
+ * - 紫水晶只能在站内获得和使用，不能用钱买，也不能换成钱
  * - 活动（events.ts）：带话题发帖得紫水晶，活动期间签到翻倍
  * - 帖子因违规被删时，扣回这条帖子被赞赚到的紫水晶（余额不够就扣到 0）
  *
@@ -14,6 +15,7 @@ import { all, get, now, run } from './db.ts';
 import { dayOf } from './levels.ts';
 import { HttpError } from './util.ts';
 import { inviteRewardAfterCheckin } from './invites.ts';
+import { isPro, PRO_PERKS, proUntilOf } from './pro.ts';
 
 export const CRYSTAL = {
   checkinBase: 5,
@@ -25,6 +27,12 @@ export const CRYSTAL = {
   newAccountDays: 3,
   tipAmounts: [1, 5, 10, 20, 50] as const,
   tipDailyCap: 100,
+  /** 断签一天可以补签，花这么多 */
+  makeupPrice: 30,
+  /** 创建一个吧花多少（routes/boards.ts） */
+  boardPrice: 80,
+  /** 注册满几天才能创建吧、机器人 */
+  createMinDays: 3,
 };
 
 /** 头像装扮的价格；'' 是不戴，免费 */
@@ -97,18 +105,23 @@ function streakState(userId: number, t = now()) {
   return { today, checkedIn, streak: alive ? (u?.crystal_streak ?? 0) : 0 };
 }
 
+/** 签到倍数：活动倍数 × Pro 倍数 */
+const checkinMultiplier = (userId: number, t = now()) => checkinBonus(t) * (isPro(userId, t) ? PRO_PERKS.checkinMultiplier : 1);
+
 /** 每天第一次签到（全站签到，或者任何一个吧的签到）。今天签过返回 null */
 export function crystalCheckin(userId: number, t = now()) {
   const s = streakState(userId, t);
   if (s.checkedIn) return null;
   const streak = s.streak + 1;
   run('UPDATE users SET crystal_day = $d, crystal_streak = $s WHERE id = $u', { d: s.today, s: streak, u: userId });
-  const gained = record(userId, 'checkin', s.today, checkinReward(streak, checkinBonus(t)), null, t);
+  const gained = record(userId, 'checkin', s.today, checkinReward(streak, checkinMultiplier(userId, t)), null, t);
   if (gained !== null) inviteRewardAfterCheckin(userId);
   return gained === null ? null : { gained, streak };
 }
 
 /* ---------------- 被赞 ---------------- */
+
+export const likedCapOf = (userId: number, t = now()) => (isPro(userId, t) ? PRO_PERKS.likedDailyCap : CRYSTAL.likedDailyCap);
 
 /** 被赞或被回应：同一个人每天只给你算一次，每天最多 20 颗；新账号和 AI 的赞不算 */
 export function crystalForLike(post: { id: number; author_id: number }, likerId: number) {
@@ -119,7 +132,7 @@ export function crystalForLike(post: { id: number; author_id: number }, likerId:
   if (!author || !liker || author.role === 'bot' || liker.role === 'bot' || isNewAccount(liker)) return;
   const t = now();
   const day = dayOf(t);
-  const room = CRYSTAL.likedDailyCap - sumToday(post.author_id, 'liked', day);
+  const room = likedCapOf(post.author_id, t) - sumToday(post.author_id, 'liked', day);
   if (room <= 0) return;
   record(post.author_id, 'liked', `${likerId}@${day}`, Math.min(CRYSTAL.liked, room), post.id, t);
 }
@@ -164,6 +177,80 @@ export function claimTask(userId: number, id: string) {
   if (!task.done(userId)) throw new HttpError(400, '这个任务还没完成');
   if (record(userId, 'task', id, task.reward) === null) throw new HttpError(409, '已经领过了');
   return task.reward;
+}
+
+/* ---------------- 每日任务 ---------------- */
+
+/** 北京时间某天 0 点的时间戳 */
+export const dayStart = (t = now()) => Date.parse(`${dayOf(t)}T00:00:00+08:00`);
+
+type Daily = { id: string; title: string; reward: number; done: (userId: number, since: number, day: string) => boolean };
+export const DAILY: Daily[] = [
+  {
+    id: 'post', title: '发一条帖子或回复', reward: 3,
+    done: (u, since) => !!get("SELECT 1 FROM posts WHERE author_id = $u AND created_at >= $s AND deleted = 0 AND status = 'ok' AND repost_of IS NULL", { u, s: since }),
+  },
+  {
+    id: 'like', title: '给别人点 3 个赞', reward: 2,
+    done: (u, since) => get<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM likes l JOIN posts p ON p.id = l.post_id WHERE l.user_id = $u AND l.created_at >= $s AND p.author_id <> $u', { u, s: since },
+    )!.n >= 3,
+  },
+  { id: 'game', title: '玩完一局晶牌', reward: 3, done: (u, _s, day) => !!get("SELECT 1 FROM daily_marks WHERE user_id = $u AND day = $d AND kind = 'game'", { u, d: day }) },
+];
+
+export function markDaily(userId: number, kind: string, t = now()) {
+  run('INSERT OR IGNORE INTO daily_marks (user_id, day, kind) VALUES ($u, $d, $k)', { u: userId, d: dayOf(t), k: kind });
+}
+
+export function dailyList(userId: number, t = now()) {
+  const day = dayOf(t);
+  const since = dayStart(t);
+  const claimed = new Set(
+    all<{ ref: string }>("SELECT ref FROM crystal_log WHERE user_id = $u AND kind = 'daily' AND day = $d", { u: userId, d: day }).map((r) => r.ref),
+  );
+  return DAILY.map((x) => {
+    const c = claimed.has(`${x.id}@${day}`);
+    return { id: x.id, title: x.title, reward: x.reward, claimed: c, done: c || x.done(userId, since, day) };
+  });
+}
+
+export function claimDaily(userId: number, id: string, t = now()) {
+  const task = DAILY.find((x) => x.id === id);
+  if (!task) throw new HttpError(404, '没有这个任务');
+  const day = dayOf(t);
+  if (!task.done(userId, dayStart(t), day)) throw new HttpError(400, '这个任务今天还没完成');
+  if (record(userId, 'daily', `${id}@${day}`, task.reward, null, t) === null) throw new HttpError(409, '今天已经领过了');
+  // 旧的标记没用了，顺手清掉
+  run('DELETE FROM daily_marks WHERE day < $d', { d: dayOf(t - 7 * 86_400_000) });
+  return task.reward;
+}
+
+/* ---------------- 补签 ---------------- */
+
+/** 只断了昨天一天、今天还没签：可以补签，保住连签天数 */
+export function makeupState(userId: number, t = now()) {
+  const u = get<{ crystal_day: string | null; crystal_streak: number }>('SELECT crystal_day, crystal_streak FROM users WHERE id = $u', { u: userId });
+  const available = !!u?.crystal_day && u.crystal_streak > 0 && u.crystal_day === dayOf(t - 2 * 86_400_000);
+  const pro = isPro(userId, t);
+  const usedFree = !!get(
+    "SELECT 1 FROM crystal_log WHERE user_id = $u AND kind = 'makeup' AND delta = 0 AND created_at > $since",
+    { u: userId, since: t - PRO_PERKS.freeMakeupDays * 86_400_000 },
+  );
+  return { available, streak: u?.crystal_streak ?? 0, price: CRYSTAL.makeupPrice, free: pro && !usedFree };
+}
+
+export function makeupCheckin(userId: number, t = now()) {
+  const m = makeupState(userId, t);
+  if (!m.available) throw new HttpError(400, '现在不需要补签（只能补昨天一天，而且要在今天签到之前）');
+  const yesterday = dayOf(t - 86_400_000);
+  if (m.free) {
+    if (record(userId, 'makeup', yesterday, 0, null, t) === null) throw new HttpError(409, '已经补签过了');
+  } else {
+    spend(userId, 'makeup', yesterday, CRYSTAL.makeupPrice);
+  }
+  run('UPDATE users SET crystal_day = $d, crystal_streak = crystal_streak + 1 WHERE id = $u', { d: yesterday, u: userId });
+  return { free: m.free, streak: m.streak + 1 };
 }
 
 /* ---------------- 头像装扮 ---------------- */
@@ -219,7 +306,8 @@ export function tipPost(fromId: number, post: { id: number; author_id: number },
 
 export function wallet(userId: number) {
   const s = streakState(userId);
-  const bonus = checkinBonus();
+  const bonus = checkinMultiplier(userId);
+  const proUntil = proUntilOf(userId);
   const today = s.checkedIn
     ? get<{ d: number }>("SELECT delta AS d FROM crystal_log WHERE user_id = $u AND kind = 'checkin' AND ref = $r", { u: userId, r: s.today })?.d
     : undefined;
@@ -229,10 +317,16 @@ export function wallet(userId: number) {
     streak: s.streak,
     /** 今天签到能拿多少（已签到时是今天拿到的） */
     checkinReward: today ?? checkinReward(s.checkedIn ? s.streak : s.streak + 1, bonus),
-    /** 活动期间签到的倍数 */
+    /** 签到的倍数（活动 × Pro） */
     checkinBonus: bonus,
+    /** 活动的签到倍数 */
+    eventBonus: checkinBonus(),
     likedToday: sumToday(userId, 'liked', dayOf(now())),
+    likedCap: likedCapOf(userId),
     rules: { ...CRYSTAL, boostAmounts: BOOST.amounts, boostReachPer: BOOST.reachPer, boostDailyCap: BOOST.dailyCap },
+    pro: { active: proUntil > now(), until: proUntil || null },
+    makeup: s.checkedIn ? null : makeupState(userId),
+    daily: dailyList(userId),
     tasks: taskList(userId),
     decorations: { prices: DECORATION_PRICES, owned: ownedDecorations(userId) },
   };

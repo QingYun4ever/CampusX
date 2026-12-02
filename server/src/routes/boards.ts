@@ -8,7 +8,7 @@ import { consumeDraftUploads, siteUploadUrl } from '../site-uploads.ts';
 import { HttpError, me, parse } from '../util.ts';
 import { checkin, dayOf, DEFAULT_TITLES, LEVEL_EXP, levelInfo, MAX_LEVEL, myLevel, parseTitles, rankOf, ranking, titleOf } from '../levels.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
-import { crystalCheckin } from '../crystals.ts';
+import { balanceOf, CRYSTAL, crystalCheckin, spend } from '../crystals.ts';
 
 const PAGE = 20;
 
@@ -94,11 +94,24 @@ const boardFields = {
   avatar: z.string().regex(siteUploadUrl, '图片地址无效').nullable(),
   visibility: z.enum(['public', 'private']),
 };
-/** 每人最多创建几个吧（管理员不限）。自己建的、或者转给自己的都算；吧删掉之后名额就空出来 */
+/**
+ * 每人最多创建几个吧（管理员不限）。自己建的、或者转给自己的都算；吧删掉之后名额就空出来。
+ * 以前已经建了更多的不受影响，只是不能再建。另外要注册满 3 天，每建一个花 80 颗紫水晶。
+ */
 export const MAX_BOARDS_PER_USER = 2;
 function boardQuota(userId: number) {
   const used = get<{ n: number }>('SELECT COUNT(*) AS n FROM boards WHERE created_by = $u OR owner_id = $u', { u: userId })!.n;
-  return { used, max: MAX_BOARDS_PER_USER };
+  const u = get<{ created_at: number }>('SELECT created_at FROM users WHERE id = $u', { u: userId });
+  const readyAt = (u?.created_at ?? 0) + CRYSTAL.createMinDays * 86_400_000;
+  return {
+    used,
+    max: MAX_BOARDS_PER_USER,
+    price: CRYSTAL.boardPrice,
+    minDays: CRYSTAL.createMinDays,
+    /** 注册满天数的时间；已经满了是 null */
+    readyAt: readyAt > now() ? readyAt : null,
+    balance: balanceOf(userId),
+  };
 }
 
 const boardSchema = z.object({
@@ -165,13 +178,17 @@ export async function boardRoutes(app: FastifyInstance) {
   app.post('/boards', async (req) => {
     const user = me(req);
     const body = parse(boardSchema, req.body);
-    if (user.role !== 'admin' && boardQuota(user.id).used >= MAX_BOARDS_PER_USER) {
-      throw new HttpError(403, `每位同学最多创建 ${MAX_BOARDS_PER_USER} 个吧`);
+    if (user.role !== 'admin') {
+      const q = boardQuota(user.id);
+      if (q.readyAt) throw new HttpError(403, `注册满 ${q.minDays} 天后才能创建吧`);
+      if (q.used >= MAX_BOARDS_PER_USER) throw new HttpError(403, `每位同学最多创建 ${MAX_BOARDS_PER_USER} 个吧`);
+      if (q.balance < q.price) throw new HttpError(400, `创建吧要 ${q.price} 颗紫水晶，你现在有 ${q.balance} 颗`);
     }
     if (get('SELECT 1 FROM boards WHERE slug = $s', { s: body.slug })) throw new HttpError(409, '该地址已被使用');
     if (get('SELECT 1 FROM boards WHERE name = $n', { n: body.name })) throw new HttpError(409, '已有同名的吧');
     tx(() => {
       if (body.avatar) consumeDraftUploads([body.avatar], user.id);
+      if (user.role !== 'admin') spend(user.id, 'board', `${body.slug}:${now()}`, CRYSTAL.boardPrice);
       const { lastId } = run(
         `INSERT INTO boards (slug, name, description, icon, avatar, visibility, created_by, owner_id, created_at)
          VALUES ($slug, $name, $description, $icon, $avatar, $visibility, $by, $by, $t)`,

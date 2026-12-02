@@ -268,7 +268,9 @@ export async function uploadImage(file: File): Promise<string> {
 
 export type AvatarDecoration =
   | '' | 'halo' | 'aurora' | 'rose' | 'prism' | 'neon' | 'stars' | 'sakura' | 'neko' | 'snow'
-  | 'maple' | 'bubble' | 'orbit' | 'hearts' | 'flame' | 'thunder' | 'crown';
+  | 'maple' | 'bubble' | 'orbit' | 'hearts' | 'flame' | 'thunder' | 'crown'
+  /* Pro 专属 */
+  | 'amethyst' | 'goldleaf' | 'galaxy';
 
 export interface UserLite {
   id: number;
@@ -286,6 +288,13 @@ export interface UserLite {
   level?: LevelInfo | null;
   /** 我拉黑了作者（只在帖子里有） */
   blocked?: boolean;
+  /** 校墙 Pro 和它的名字样式、头衔（过期后服务器返回空的；老服务器没有） */
+  pro?: boolean;
+  nameColor?: string;
+  nameFont?: string;
+  proTitle?: string;
+  /** 同学建的机器人（AI 助手不算） */
+  appBot?: boolean;
 }
 
 export interface LevelInfo {
@@ -316,6 +325,8 @@ export interface User extends UserLite {
 }
 
 export interface Profile extends User {
+  /** 机器人的主人（只有同学建的机器人有） */
+  botOwner?: { username: string; display_name: string } | null;
   followers: number;
   following: number;
   postsCount: number;
@@ -477,6 +488,14 @@ export interface DmMessage {
   /** 前端发送中 / 发送失败 */
   pending?: boolean;
   failed?: boolean;
+  /** 机器人消息上的按钮 */
+  markup?: BotMarkup | null;
+  editedAt?: number | null;
+}
+export interface BotMarkup {
+  inline?: { text: string; data?: string; url?: string }[][];
+  keyboard?: string[][];
+  removeKeyboard?: boolean;
 }
 export interface Conversation {
   peer: DmUser;
@@ -489,6 +508,8 @@ export interface ChatPage {
   hasMore: boolean;
   peerReadUpTo: number;
   deletedIds: number[];
+  /** 机器人刚改过的消息 */
+  edited?: DmMessage[];
   block: { iBlocked: boolean; blockedMe: boolean };
 }
 
@@ -548,16 +569,27 @@ export interface Wallet {
     boostAmounts?: number[];
     boostReachPer?: number;
     boostDailyCap?: number;
+    makeupPrice?: number;
+    boardPrice?: number;
+    createMinDays?: number;
   };
-  /** 活动期间签到的倍数（老服务器没有） */
+  /** 签到的倍数：活动 × Pro（老服务器没有） */
   checkinBonus?: number;
+  /** 只算活动的签到倍数 */
+  eventBonus?: number;
+  likedCap?: number;
+  pro?: { active: boolean; until: number | null };
+  /** 断签一天可以补签；今天已签到时是 null */
+  makeup?: { available: boolean; streak: number; price: number; free: boolean } | null;
+  daily?: { id: string; title: string; reward: number; done: boolean; claimed: boolean }[];
   tasks: { id: string; title: string; reward: number; done: boolean; claimed: boolean }[];
   decorations: { prices: Record<string, number>; owned: string[] };
 }
 
 export interface CrystalEntry {
   id: number;
-  kind: 'checkin' | 'liked' | 'task' | 'buy' | 'tip_in' | 'tip_out' | 'revoke' | 'boost' | 'boost_refund' | 'event' | 'invite' | 'admin' | 'game_stake' | 'game_refund' | 'game_win' | 'game_reward';
+  kind: 'checkin' | 'liked' | 'task' | 'buy' | 'tip_in' | 'tip_out' | 'revoke' | 'boost' | 'boost_refund' | 'event' | 'invite' | 'admin' | 'game_stake' | 'game_refund' | 'game_win' | 'game_reward'
+    | 'pro' | 'board' | 'makeup' | 'daily';
   ref: string;
   /** 活动名 */
   note?: string | null;
@@ -858,4 +890,64 @@ export interface GameLobby {
   rooms: { id: number; stake: number; host: string; seats: { name: string; avatar: string | null; decoration: AvatarDecoration; bot: boolean }[] }[];
   today: { rewardLeft: number; stakeLeft: number };
   stats: { played: number; won: number };
+}
+
+/* ---------- 校墙 Pro ---------- */
+export interface ProStatus {
+  active: boolean;
+  until: number | null;
+  price: number;
+  days: number;
+  enabled: boolean;
+  perks: { checkinMultiplier: number; likedDailyCap: number; freeMakeupDays: number; bots: number };
+  style: { nameColor: string; nameFont: string; proTitle: string };
+  options: { decorations: string[]; nameColors: string[]; nameFonts: string[]; titleMax: number };
+}
+
+/* ---------- 机器人 ---------- */
+export interface BotCommand { command: string; description: string }
+export interface BotRule { trigger: string; text: string; imageUrl: string; imagePath: string; textPath: string }
+export interface BotReplies {
+  welcome: string;
+  keyboard: boolean;
+  rules: BotRule[];
+  ai: { enabled: boolean; persona: string };
+  fallback: string;
+}
+export interface BotJob {
+  id: number;
+  board: { slug: string; name: string } | null;
+  times: string[];
+  sourceUrl: string;
+  imagePath: string;
+  textPath: string;
+  caption: string;
+  enabled: boolean;
+  lastRunAt: number | null;
+  lastError: string;
+  lastPostId: number | null;
+}
+export interface Bot {
+  id: number;
+  username: string;
+  displayName: string;
+  bio: string;
+  avatar: string | null;
+  disabled: boolean;
+  owner: { username: string; displayName: string } | null;
+  commands: BotCommand[];
+  replies: BotReplies;
+  webhook: { url: string; error: string };
+  pendingUpdates: number;
+  lastApiAt: number | null;
+  createdAt: number;
+  chats: number;
+  jobs: BotJob[];
+}
+export interface BotQuota { used: number; max: number; proMax: number; minDays: number; readyAt: number | null; enabled: boolean }
+export interface BotInfo {
+  id: number;
+  commands: BotCommand[];
+  disabled: boolean;
+  owner: { username: string; displayName: string } | null;
 }

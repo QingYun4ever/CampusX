@@ -10,6 +10,7 @@ import type { AvatarDecoration } from '../lib/api';
 export const FRAMED: ReadonlySet<AvatarDecoration> = new Set([
   'halo', 'aurora', 'rose', 'prism', 'neon', 'stars', 'sakura', 'neko', 'snow',
   'maple', 'bubble', 'orbit', 'hearts', 'flame', 'thunder', 'crown',
+  'amethyst', 'goldleaf', 'galaxy',
 ]);
 
 const reducedMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -261,6 +262,92 @@ export function AvatarFrame({ kind, live = false }: { kind: AvatarDecoration; li
             <Flake x={27} y={108} r={9} cls="spin rev" />
             <Flake x={123} y={86} r={5.5} />
             <Flake x={20} y={44} r={4.5} />
+          </g>
+        </svg>
+      );
+    case 'amethyst': {
+      // Pro：几颗紫水晶簇在头像右上和左下
+      const gem = (x: number, y: number, s: number, r: number, d: number) => (
+        <g key={`${x}-${y}`} transform={`translate(${x} ${y}) rotate(${r}) scale(${s})`}>
+          <path d="M0 -14 L6 -6 L6 8 L0 14 L-6 8 L-6 -6Z" fill="#a855f7" stroke="#f5e8ff" strokeWidth="1" strokeLinejoin="round" />
+          <path d="M0 -14 L6 -6 L0 -2 L-6 -6Z" fill="#d8b4fe" />
+          <path d="M0 -2 L6 -6 L6 8 L0 14Z" fill="#7e22ce" />
+          <g clipPath={`url(#am-${id})`}>
+            <g className="shine" style={{ animationDelay: `${d}s` }}>
+              <rect x="-3" y="-16" width="3" height="32" fill="#fff" opacity="0.7" transform="skewX(-20)" />
+            </g>
+          </g>
+        </g>
+      );
+      return (
+        <svg className="avatar-frame front" viewBox="0 0 140 140" aria-hidden>
+          <defs>
+            <clipPath id={`am-${id}`}>
+              <path d="M0 -14 L6 -6 L6 8 L0 14 L-6 8 L-6 -6Z" />
+            </clipPath>
+          </defs>
+          {gem(113, 27, 1.15, 28, 0)}
+          {gem(126, 46, 0.7, 58, 0.8)}
+          {gem(27, 113, 1, -150, 0.4)}
+          {gem(14, 94, 0.62, -120, 1.3)}
+          <g fill="#e9d5ff" stroke="#fff" strokeWidth="0.4">
+            <g transform="translate(96 14)"><g className="twinkle"><path d={star} transform="scale(4.5)" /></g></g>
+            <g transform="translate(44 128)"><g className="twinkle" style={{ animationDelay: '1s' }}><path d={star} transform="scale(3.5)" /></g></g>
+          </g>
+        </svg>
+      );
+    }
+    case 'goldleaf': {
+      // Pro：头像下半圈一对鎏金橄榄枝
+      const leaves = (side: 1 | -1) =>
+        Array.from({ length: 6 }, (_, i) => {
+          const a = ((side === 1 ? 100 + i * 16 : 80 - i * 16) * Math.PI) / 180;
+          const x = 70 + 57 * Math.cos(a);
+          const y = 70 + 57 * Math.sin(a);
+          const rot = (a * 180) / Math.PI + (side === 1 ? 70 : 110);
+          return (
+            <ellipse key={`${side}-${i}`} cx={x.toFixed(1)} cy={y.toFixed(1)} rx={6.5 - i * 0.45} ry={2.6 - i * 0.12}
+              transform={`rotate(${rot.toFixed(0)} ${x.toFixed(1)} ${y.toFixed(1)})`} />
+          );
+        });
+      return (
+        <svg className="avatar-frame front" viewBox="0 0 140 140" aria-hidden>
+          <defs>
+            <linearGradient id={`gl-${id}`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor="#fde68a" />
+              <stop offset="0.5" stopColor="#f59e0b" />
+              <stop offset="1" stopColor="#b45309" />
+            </linearGradient>
+          </defs>
+          <g fill={`url(#gl-${id})`} stroke="#fff7d6" strokeWidth="0.6">
+            {leaves(1)}
+            {leaves(-1)}
+          </g>
+          <circle cx="70" cy="128" r="3.2" fill="#f59e0b" stroke="#fff7d6" strokeWidth="0.8" />
+          <g fill="#fcd34d" stroke="#fff7d6" strokeWidth="0.5">
+            <g transform="translate(112 22)"><g className="twinkle"><path d={star} transform="scale(6)" /></g></g>
+            <g transform="translate(28 26)"><g className="twinkle" style={{ animationDelay: '1.3s' }}><path d={star} transform="scale(3.5)" /></g></g>
+          </g>
+        </svg>
+      );
+    }
+    case 'galaxy':
+      // Pro：一圈星尘慢慢转（CSS 画环，这里画星点）
+      return (
+        <svg className="avatar-frame front" viewBox="0 0 140 140" aria-hidden>
+          <g transform="translate(70 70)">
+            <g className="spin slow">
+              {Array.from({ length: 14 }, (_, i) => {
+                const a = (i / 14) * Math.PI * 2;
+                const r = 60 + (i % 3) * 3;
+                return <circle key={i} cx={(r * Math.cos(a)).toFixed(1)} cy={(r * Math.sin(a)).toFixed(1)} r={i % 4 === 0 ? 1.9 : 1.1} fill={i % 2 ? '#c4b5fd' : '#93c5fd'} />;
+              })}
+            </g>
+          </g>
+          <g fill="#e0e7ff" stroke="#fff" strokeWidth="0.4">
+            <g transform="translate(116 24)"><g className="twinkle"><path d={star} transform="scale(6)" /></g></g>
+            <g transform="translate(22 116)"><g className="twinkle" style={{ animationDelay: '0.9s' }}><path d={star} transform="scale(4.5)" /></g></g>
+            <g transform="translate(126 96)"><g className="twinkle" style={{ animationDelay: '1.7s' }}><path d={star} transform="scale(3)" /></g></g>
           </g>
         </svg>
       );

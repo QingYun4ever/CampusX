@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { SessionUser } from '../auth.ts';
 import { z } from 'zod';
 import { config } from '../config.ts';
 import { all, get, now, run, tx } from '../db.ts';
@@ -100,6 +101,100 @@ export function resolveTarget(id: number, meId: number) {
   if (p.repost_of) return resolveTarget(p.repost_of, meId);
   if (p.deleted) throw new HttpError(404, '帖子已删除');
   return p;
+}
+
+/**
+ * 发帖 / 回复。机器人（bots.ts）定时发帖也走这里，审核、话题、活动这些都一样。
+ */
+export async function createPost(user: SessionUser, raw: unknown) {
+  const body = parse(createSchema, raw);
+  const content = body.content.trim();
+  if (body.parentId && body.quoteOfId) throw new HttpError(400, '引用和回复不能同时使用');
+  const video = body.video ?? null;
+  if (!content && !body.images.length && !video) throw new HttpError(400, '写点什么吧');
+  if (video && body.images.length) throw new HttpError(400, '视频不能和图片一起发');
+  if (video) assertVideoUsable(video, user.id);
+  const emojis = postEmojiFiles(content);
+  assertEmojis(emojis);
+
+  let boardId: number | null = null;
+  let parent: { id: number; author_id: number; root_id: number | null; board_id: number | null } | undefined;
+  if (body.parentId) {
+    const target = resolveTarget(body.parentId, user.id);
+    assertCanInteract(user.id, target.author_id);
+    parent = get('SELECT id, author_id, root_id, board_id FROM posts WHERE id = $id', { id: target.id }) as typeof parent;
+    boardId = parent!.board_id;
+  } else if (body.boardSlug) {
+    const b = get<{ id: number }>('SELECT id FROM boards WHERE slug = $s', { s: body.boardSlug });
+    if (!b || !canViewBoard(b.id, user)) throw new HttpError(404, '吧不存在');
+    boardId = b.id;
+  }
+
+  // 开启审核时先审再发：通过才公开；不通过就不发布，并警告作者。审核接口太慢或出错时先存为 pending 交给后台
+  const moderation = getConfig();
+  const imageLimit = moderation.enabled && moderation.reviewImages ? MAX_REVIEW_IMAGE_BYTES : undefined;
+  let status: 'ok' | 'pending' | 'rejected' = 'ok';
+  let verdict: ReviewResult | null = null;
+  let snapshots: UploadSnapshots | undefined;
+  if (moderation.enabled) {
+    holdDraftUploads(body.images, user.id, imageLimit);
+    const board = boardId ? (get<{ name: string }>('SELECT name FROM boards WHERE id = $id', { id: boardId })?.name ?? null) : null;
+    const parentText = parent ? (get<{ content: string }>('SELECT content FROM posts WHERE id = $id', { id: parent.id })?.content ?? '') : null;
+    ({ verdict, snapshots } = await screen(content, body.images, emojis, reviewContext(board, parentText), moderation, video));
+    status = !verdict ? 'pending' : verdict.verdict === 'pass' ? 'ok' : 'rejected';
+  }
+
+  const t = now();
+  const tags = extractTags(content, body.tags);
+  const id = tx(() => {
+    // 审核要等一会儿：写入前再查一次，这段时间里可能被楼主拉黑了
+    if (parent) assertCanInteract(user.id, parent.author_id);
+    consumeDraftUploads(body.images, user.id, imageLimit, snapshots);
+    if (video) consumeVideo(video, user.id);
+    markEmojisSent(emojis);
+    const quote = body.quoteOfId === undefined ? undefined : get<{ id: number }>(
+      `SELECT s.id FROM posts p JOIN posts s ON s.id = COALESCE(p.repost_of, p.id)
+       WHERE p.id = $id AND ${publicPost('p')} AND ${publicPost('s')} AND s.repost_of IS NULL`,
+      { id: body.quoteOfId },
+    );
+    if (body.quoteOfId !== undefined && !quote) throw new HttpError(404, '原帖不可引用');
+    if (quote) assertCanInteract(user.id, get<{ author_id: number }>('SELECT author_id FROM posts WHERE id = $id', { id: quote.id })!.author_id);
+    const { lastId } = run(
+      `INSERT INTO posts (author_id, board_id, parent_id, root_id, content, images, video, status, last_activity_at, created_at)
+       VALUES ($a, $b, $parent, $root, $c, $img, $video, $status, $t, $t)`,
+      {
+        a: user.id,
+        b: boardId,
+        parent: parent?.id ?? null,
+        root: parent ? (parent.root_id ?? parent.id) : null,
+        c: content,
+        img: JSON.stringify(body.images),
+        video,
+        status,
+        t,
+      },
+    );
+    if (quote) {
+      run('INSERT INTO post_quotes (post_id, quoted_id) VALUES ($p, $q)', { p: lastId, q: quote.id });
+    }
+    for (const tag of tags) run('INSERT OR IGNORE INTO post_tags (post_id, tag) VALUES ($p, $tag)', { p: lastId, tag });
+    if (status === 'ok') publishEffects(lastId);
+    return lastId;
+  });
+  if (verdict) logReview(id, moderation, verdict.verdict, verdict);
+  if (status === 'pending') enqueue(id);
+  if (status !== 'rejected' && body.images.length > 4) void warmThumbs(body.images);
+  if (status === 'rejected') {
+    const warnings = warnAuthor(id, verdict!.reason);
+    throw new HttpError(422, `没有发出去：${verdict!.reason}`, { moderation: { reason: verdict!.reason, warnings } });
+  }
+  const post = postById(id, user.id);
+  // 参加了活动：告诉前端已经提交审核
+  const eventEntries = all<{ title: string; reward: number }>(
+    `SELECT e.title, x.reward FROM event_entries x JOIN events e ON e.id = x.event_id WHERE x.post_id = $p`,
+    { p: id },
+  );
+  return eventEntries.length ? { ...post, eventEntries } : post;
 }
 
 export async function postRoutes(app: FastifyInstance) {
@@ -217,97 +312,7 @@ export async function postRoutes(app: FastifyInstance) {
   });
 
   /* ---------- 发帖 / 回复 ---------- */
-  app.post('/posts', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
-    const user = me(req);
-    const body = parse(createSchema, req.body);
-    const content = body.content.trim();
-    if (body.parentId && body.quoteOfId) throw new HttpError(400, '引用和回复不能同时使用');
-    const video = body.video ?? null;
-    if (!content && !body.images.length && !video) throw new HttpError(400, '写点什么吧');
-    if (video && body.images.length) throw new HttpError(400, '视频不能和图片一起发');
-    if (video) assertVideoUsable(video, user.id);
-    const emojis = postEmojiFiles(content);
-    assertEmojis(emojis);
-
-    let boardId: number | null = null;
-    let parent: { id: number; author_id: number; root_id: number | null; board_id: number | null } | undefined;
-    if (body.parentId) {
-      const target = resolveTarget(body.parentId, user.id);
-      assertCanInteract(user.id, target.author_id);
-      parent = get('SELECT id, author_id, root_id, board_id FROM posts WHERE id = $id', { id: target.id }) as typeof parent;
-      boardId = parent!.board_id;
-    } else if (body.boardSlug) {
-      const b = get<{ id: number }>('SELECT id FROM boards WHERE slug = $s', { s: body.boardSlug });
-      if (!b || !canViewBoard(b.id, user)) throw new HttpError(404, '吧不存在');
-      boardId = b.id;
-    }
-
-    // 开启审核时先审再发：通过才公开；不通过就不发布，并警告作者。审核接口太慢或出错时先存为 pending 交给后台
-    const moderation = getConfig();
-    const imageLimit = moderation.enabled && moderation.reviewImages ? MAX_REVIEW_IMAGE_BYTES : undefined;
-    let status: 'ok' | 'pending' | 'rejected' = 'ok';
-    let verdict: ReviewResult | null = null;
-    let snapshots: UploadSnapshots | undefined;
-    if (moderation.enabled) {
-      holdDraftUploads(body.images, user.id, imageLimit);
-      const board = boardId ? (get<{ name: string }>('SELECT name FROM boards WHERE id = $id', { id: boardId })?.name ?? null) : null;
-      const parentText = parent ? (get<{ content: string }>('SELECT content FROM posts WHERE id = $id', { id: parent.id })?.content ?? '') : null;
-      ({ verdict, snapshots } = await screen(content, body.images, emojis, reviewContext(board, parentText), moderation, video));
-      status = !verdict ? 'pending' : verdict.verdict === 'pass' ? 'ok' : 'rejected';
-    }
-
-    const t = now();
-    const tags = extractTags(content, body.tags);
-    const id = tx(() => {
-      // 审核要等一会儿：写入前再查一次，这段时间里可能被楼主拉黑了
-      if (parent) assertCanInteract(user.id, parent.author_id);
-      consumeDraftUploads(body.images, user.id, imageLimit, snapshots);
-      if (video) consumeVideo(video, user.id);
-      markEmojisSent(emojis);
-      const quote = body.quoteOfId === undefined ? undefined : get<{ id: number }>(
-        `SELECT s.id FROM posts p JOIN posts s ON s.id = COALESCE(p.repost_of, p.id)
-         WHERE p.id = $id AND ${publicPost('p')} AND ${publicPost('s')} AND s.repost_of IS NULL`,
-        { id: body.quoteOfId },
-      );
-      if (body.quoteOfId !== undefined && !quote) throw new HttpError(404, '原帖不可引用');
-      if (quote) assertCanInteract(user.id, get<{ author_id: number }>('SELECT author_id FROM posts WHERE id = $id', { id: quote.id })!.author_id);
-      const { lastId } = run(
-        `INSERT INTO posts (author_id, board_id, parent_id, root_id, content, images, video, status, last_activity_at, created_at)
-         VALUES ($a, $b, $parent, $root, $c, $img, $video, $status, $t, $t)`,
-        {
-          a: user.id,
-          b: boardId,
-          parent: parent?.id ?? null,
-          root: parent ? (parent.root_id ?? parent.id) : null,
-          c: content,
-          img: JSON.stringify(body.images),
-          video,
-          status,
-          t,
-        },
-      );
-      if (quote) {
-        run('INSERT INTO post_quotes (post_id, quoted_id) VALUES ($p, $q)', { p: lastId, q: quote.id });
-      }
-      for (const tag of tags) run('INSERT OR IGNORE INTO post_tags (post_id, tag) VALUES ($p, $tag)', { p: lastId, tag });
-      if (status === 'ok') publishEffects(lastId);
-      return lastId;
-    });
-    if (verdict) logReview(id, moderation, verdict.verdict, verdict);
-    if (status === 'pending') enqueue(id);
-    if (status !== 'rejected' && body.images.length > 4) void warmThumbs(body.images);
-    if (status === 'rejected') {
-      const warnings = warnAuthor(id, verdict!.reason);
-      throw new HttpError(422, `没有发出去：${verdict!.reason}`, { moderation: { reason: verdict!.reason, warnings } });
-    }
-    const post = postById(id, user.id);
-    // 参加了活动：告诉前端已经提交审核
-    const eventEntries = all<{ title: string; reward: number }>(
-      `SELECT e.title, x.reward FROM event_entries x JOIN events e ON e.id = x.event_id WHERE x.post_id = $p`,
-      { p: id },
-    );
-    return eventEntries.length ? { ...post, eventEntries } : post;
-  });
+  app.post('/posts', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => createPost(me(req), req.body));
 
   /* ---------- 帖子详情：祖先链 + 本帖 ---------- */
   app.get('/posts/:id', async (req) => {

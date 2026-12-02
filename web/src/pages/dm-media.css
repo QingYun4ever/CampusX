@@ -106,3 +106,91 @@
 .dm-image-recall:hover {
   background: color-mix(in srgb, var(--on-accent) 20%, transparent);
 }
+
+/* ---------- 机器人：消息下面的按钮、输入框上面的键盘、命令菜单 ---------- */
+.dm-inline-kb {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  min-width: 180px;
+}
+.dm-inline-row {
+  display: flex;
+  gap: 4px;
+}
+.dm-inline-row button,
+.dm-reply-row button {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dm-inline-row button:active,
+.dm-reply-row button:active {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.dm-reply-kb {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.dm-reply-row {
+  display: flex;
+  gap: 5px;
+}
+.dm-reply-row button {
+  background: var(--hover);
+  color: var(--text);
+  padding: 9px 10px;
+}
+.dm-cmd-menu {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.dm-cmd-menu button {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 10px 14px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.dm-cmd-menu button + button {
+  border-top: 1px solid var(--line);
+}
+.dm-cmd-menu button:hover {
+  background: var(--hover);
+}
+.dm-cmd-btn.on {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.dm-hello .btn {
+  margin-top: 6px;
+  min-width: 120px;
+}

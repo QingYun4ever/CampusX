@@ -3,9 +3,12 @@ import path from 'node:path';
 import { DatabaseSync, type StatementSync, type SQLInputValue } from 'node:sqlite';
 import { config, uploadsDir } from './config.ts';
 import { recordQuery } from './metrics.ts';
+import { applyPendingRestore } from './backup-core.ts';
 
 fs.mkdirSync(config.dataDir, { recursive: true });
 fs.mkdirSync(uploadsDir, { recursive: true });
+// 管理后台点了「恢复」会准备好数据库再重启，这里在打开数据库之前换上
+applyPendingRestore();
 
 export const db = new DatabaseSync(path.join(config.dataDir, 'forum.db'));
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
@@ -885,3 +888,72 @@ addColumn('chat_groups', 'avatar', 'TEXT');
 addColumn('chat_group_messages', 'review', 'INTEGER NOT NULL DEFAULT 0');
 db.exec('DROP TABLE IF EXISTS chat_group_mod_logs; UPDATE chat_group_messages SET review = 0 WHERE review = 1;');
 db.exec('CREATE INDEX IF NOT EXISTS idx_posts_video ON posts(video) WHERE video IS NOT NULL;');
+
+// 校墙 Pro（pro.ts）：用紫水晶买，到期时间写在 pro_until；名字颜色、字体、头衔只在 Pro 有效期内显示
+addColumn('users', 'pro_until', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('users', 'name_color', "TEXT NOT NULL DEFAULT ''");
+addColumn('users', 'name_font', "TEXT NOT NULL DEFAULT ''");
+addColumn('users', 'pro_title', "TEXT NOT NULL DEFAULT ''");
+// 用户自己建的机器人（bots.ts）：role = 'bot'，这里记是谁建的；AI 助手这一列是 NULL
+addColumn('users', 'bot_owner_id', 'INTEGER REFERENCES users(id) ON DELETE CASCADE');
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_users_bot_owner ON users(bot_owner_id) WHERE bot_owner_id IS NOT NULL;
+-- 每日任务里不好从别的表查出来的事（玩完一局晶牌）
+CREATE TABLE IF NOT EXISTS daily_marks (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day     TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  PRIMARY KEY (user_id, day, kind)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bots (
+  user_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  owner_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash   TEXT NOT NULL,
+  commands     TEXT NOT NULL DEFAULT '[]',
+  replies      TEXT NOT NULL DEFAULT '{}',
+  webhook_url  TEXT NOT NULL DEFAULT '',
+  webhook_secret TEXT NOT NULL DEFAULT '',
+  webhook_error TEXT NOT NULL DEFAULT '',
+  disabled     INTEGER NOT NULL DEFAULT 0,
+  last_api_at  INTEGER,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bots_owner ON bots(owner_id);
+-- update_id 要一直递增（getUpdates 的 offset 靠它），删光了也不能从头编号，所以用 AUTOINCREMENT
+CREATE TABLE IF NOT EXISTS bot_updates (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  payload    TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_updates ON bot_updates(bot_id, id);
+CREATE TABLE IF NOT EXISTS bot_jobs (
+  id          INTEGER PRIMARY KEY,
+  bot_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  times       TEXT NOT NULL DEFAULT '[]',
+  source_url  TEXT NOT NULL,
+  image_path  TEXT NOT NULL DEFAULT '',
+  text_path   TEXT NOT NULL DEFAULT '',
+  caption     TEXT NOT NULL DEFAULT '',
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  last_slot   TEXT NOT NULL DEFAULT '',
+  last_run_at INTEGER,
+  last_error  TEXT NOT NULL DEFAULT '',
+  last_post_id INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_jobs_bot ON bot_jobs(bot_id);
+`);
+// 机器人发的私信可以带按钮（Telegram 的 inline keyboard / reply keyboard），也能被机器人改
+addColumn('dm_messages', 'markup', 'TEXT');
+addColumn('dm_messages', 'edited_at', 'INTEGER');
+db.exec(`
+CREATE TABLE IF NOT EXISTS bot_ai_usage (
+  bot_id  INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  day     TEXT NOT NULL,
+  n       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bot_id, user_id, day)
+) WITHOUT ROWID;
+`);

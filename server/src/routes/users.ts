@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isPro, isProDecoration } from '../pro.ts';
 import { DECORATION_PRICES, ownsDecoration } from '../crystals.ts';
 import { all, get, now, run, tx } from '../db.ts';
 import { assertCanInteract, blockState, HIDDEN_BOARDS, hydrate, notify, postSelect, unnotify, visibleTo } from '../serialize.ts';
@@ -21,7 +22,7 @@ const profileSchema = z.object({
   className: z.string().trim().max(20, '班级最多 20 字').optional(),
   gradYear: z.number().int().min(1950).max(2100).nullable().optional(),
   avatar: imagePath.optional(),
-  avatarDecoration: z.string().refine((d) => d === '' || d in DECORATION_PRICES, '头像装扮无效').optional(),
+  avatarDecoration: z.string().refine((d) => d === '' || d in DECORATION_PRICES || isProDecoration(d), '头像装扮无效').optional(),
   banner: imagePath.optional(),
 });
 
@@ -50,7 +51,9 @@ export async function userRoutes(app: FastifyInstance) {
       avatarDecoration: 'avatar_decoration',
       banner: 'banner',
     };
-    if (body.avatarDecoration && !ownsDecoration(user.id, body.avatarDecoration)) {
+    if (body.avatarDecoration && isProDecoration(body.avatarDecoration)) {
+      if (!isPro(user.id)) throw new HttpError(403, '这是 Pro 专属头像框，开通 Pro 后才能戴');
+    } else if (body.avatarDecoration && !ownsDecoration(user.id, body.avatarDecoration)) {
       throw new HttpError(403, '这个装扮还没解锁，去商场用紫水晶解锁吧');
     }
     tx(() => {
@@ -167,6 +170,10 @@ export async function userRoutes(app: FastifyInstance) {
       isFollowing: !!stats.is_following,
       /** 我拉黑了他 */
       blocked: blockState(user.id, u.id).iBlocked,
+      /** 机器人的主人 */
+      botOwner: u.appBot
+        ? get<{ username: string; display_name: string }>('SELECT o.username, o.display_name FROM users b JOIN users o ON o.id = b.bot_owner_id WHERE b.id = $id', { id: u.id }) ?? null
+        : null,
       // 等级最高的几个吧（只列加入了、而且看的人看得到的吧）
       boardLevels: all<{ slug: string; name: string; icon: string; avatar: string | null; exp: number; level_titles: string }>(
         `SELECT b.slug, b.name, b.icon, b.avatar, e.exp, b.level_titles FROM board_exp e

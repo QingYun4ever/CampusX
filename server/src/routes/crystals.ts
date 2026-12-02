@@ -1,7 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { tx } from '../db.ts';
-import { buyDecoration, claimTask, crystalCheckin, CRYSTAL, history, tipPost, wallet } from '../crystals.ts';
+import { run, tx } from '../db.ts';
+
+/** 管理员清掉不合适的头衔 */
+const clearTitle = (username: string) => run("UPDATE users SET pro_title = '' WHERE username = $n", { n: username });
+import { buyDecoration, claimDaily, claimTask, crystalCheckin, CRYSTAL, history, makeupCheckin, tipPost, wallet } from '../crystals.ts';
+import { buyPro, getProConfig, grantPro, proConfigSchema, proMembers, proStatus, proStyleSchema, saveProConfig, setProStyle } from '../pro.ts';
+import { get } from '../db.ts';
+import { HttpError } from '../util.ts';
+import { userById } from './users-common.ts';
 import { boostPost, boostStatus, endBoosts } from '../boosts.ts';
 import { assertCanInteract } from '../serialize.ts';
 import { resolveTarget } from './posts.ts';
@@ -31,6 +38,65 @@ export async function crystalRoutes(app: FastifyInstance) {
     const user = me(req);
     const gained = tx(() => claimTask(user.id, (req.params as { id: string }).id));
     return { gained, wallet: wallet(user.id) };
+  });
+
+  app.post('/me/crystals/daily/:id/claim', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    const gained = tx(() => claimDaily(user.id, (req.params as { id: string }).id));
+    return { gained, wallet: wallet(user.id) };
+  });
+
+  app.post('/me/crystals/makeup', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    const r = tx(() => makeupCheckin(user.id));
+    return { ...r, wallet: wallet(user.id) };
+  });
+
+  /* ---------- Pro ---------- */
+  app.get('/me/pro', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return proStatus(me(req).id);
+  });
+
+  app.post('/me/pro/buy', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    tx(() => buyPro(user.id));
+    return { pro: proStatus(user.id), wallet: wallet(user.id), user: userById(user.id) };
+  });
+
+  app.patch('/me/pro/style', async (req) => {
+    const user = me(req);
+    const body = parse(proStyleSchema, req.body);
+    tx(() => setProStyle(user.id, body));
+    return { pro: proStatus(user.id), user: userById(user.id) };
+  });
+
+  const adminOnly = (req: Parameters<typeof me>[0]) => {
+    const u = me(req);
+    if (u.role !== 'admin') throw new HttpError(403, '需要管理员权限');
+    return u;
+  };
+  app.get('/admin/pro', async (req) => {
+    adminOnly(req);
+    return { config: getProConfig(), members: proMembers() };
+  });
+  app.put('/admin/pro', async (req) => {
+    adminOnly(req);
+    return saveProConfig(parse(proConfigSchema, req.body));
+  });
+  app.post('/admin/pro/grant', async (req) => {
+    adminOnly(req);
+    const body = parse(z.object({ username: z.string().trim().min(1, '请填写用户名').max(40), days: z.number().int().min(-3650).max(3650) }), req.body);
+    const u = get<{ id: number; role: string }>('SELECT id, role FROM users WHERE username = $n', { n: body.username.replace(/^@/, '') });
+    if (!u || u.role === 'bot') throw new HttpError(404, '没有这个用户');
+    const until = tx(() => grantPro(u.id, body.days));
+    return { until, members: proMembers() };
+  });
+  app.post('/admin/pro/clear-title', async (req) => {
+    adminOnly(req);
+    const body = parse(z.object({ username: z.string().trim().min(1).max(40) }), req.body);
+    tx(() => clearTitle(body.username.replace(/^@/, '')));
+    return { ok: true };
   });
 
   /* ---------- 邀请同学 ---------- */

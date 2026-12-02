@@ -1,6 +1,8 @@
 import { get, type Row } from '../db.ts';
+import { proFields } from '../pro.ts';
 
-export const USER_COLS = `u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_decoration, u.banner, u.class_name, u.grad_year, u.role, u.verified, u.verified_note, u.created_at`;
+export const USER_COLS = `u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_decoration, u.banner, u.class_name, u.grad_year, u.role, u.verified, u.verified_note, u.created_at,
+  u.pro_until, u.name_color, u.name_font, u.pro_title, u.bot_owner_id`;
 
 export function userPublic(r: Row) {
   return {
@@ -13,10 +15,13 @@ export function userPublic(r: Row) {
     banner: (r.banner as string | null) ?? null,
     className: r.class_name as string,
     gradYear: (r.grad_year as number | null) ?? null,
-    role: r.role as 'user' | 'admin',
+    role: r.role as 'user' | 'admin' | 'bot',
     verified: !!r.verified,
     verifiedNote: (r.verified_note as string) ?? '',
     createdAt: r.created_at as number,
+    ...proFields(r),
+    /** 用户自己建的机器人（AI 助手不算） */
+    appBot: r.bot_owner_id != null,
   };
 }
 

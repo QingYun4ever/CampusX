@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { NameText, ProTags } from '../components/ProName';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarDays, Camera, Flag, GraduationCap, Mail, MoreHorizontal, School, Settings, UserX } from 'lucide-react';
@@ -120,15 +121,23 @@ export function Profile() {
           <Avatar src={u.avatar} name={u.displayName} size={134} decoration={u.avatarDecoration} original />
         </div>
         <div className="profile-name" ref={nameRef}>
-          <span data-admin={u.role === 'admin' || undefined}>{u.displayName}</span>
+          <span data-admin={u.role === 'admin' || undefined}><NameText user={u} /></span>
           <Verified user={u} size={22} />
           {u.role === 'admin' && <span className="tag">管理员</span>}
+          {u.role === 'bot' && <span className="tag bot">{u.appBot ? '机器人' : 'AI'}</span>}
+          <ProTags user={u} />
         </div>
         <div className="muted">
           <span data-admin={u.role === 'admin' || undefined}>@{u.username}</span>
           {u.followsYou && <span className="follows-you">关注了你</span>}
         </div>
         {u.bio && <div className="content" style={{ marginTop: 10 }}>{u.bio}</div>}
+        {u.botOwner && (
+          <div className="profile-bot muted">
+            机器人 · 由 <Link to={`/u/${u.botOwner.username}`}>{u.botOwner.display_name}</Link> 创建 ·{' '}
+            <Link to={`/messages/${u.username}`}>私聊它</Link>
+          </div>
+        )}
         <div className="profile-meta">
           {u.verified && (
             <span className="verified-line">
@@ -327,7 +336,7 @@ function EditProfile({ user, onClose }: { user: User; onClose: () => void }) {
         <fieldset className="avatar-decoration-picker">
           <legend>头像装扮</legend>
           <div className="avatar-decoration-options">
-            {DECORATIONS.map(({ id, name }) => (
+            {DECORATIONS.filter((d) => !d.pro || user.pro || f.avatarDecoration === d.id).map(({ id, name }) => (
               <label className="avatar-decoration-option" key={id}>
                 <input
                   type="radio"

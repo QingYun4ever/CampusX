@@ -1,0 +1,72 @@
+/* Pro 的名字样式：颜色写死，不跟随看的人的强调色（和头像框一样，所有人看到的都一样） */
+.pname {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.pname[class*='nc-'] {
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  /* data-admin 的光晕在透明文字上会糊，去掉 */
+  text-shadow: none;
+}
+.nc-amethyst {
+  background-image: linear-gradient(90deg, #9333ea, #6366f1);
+}
+.nc-gold {
+  background-image: linear-gradient(90deg, #d97706, #b45309 60%, #ca8a04);
+}
+.nc-aurora {
+  background-image: linear-gradient(90deg, #059669, #0ea5e9 50%, #7c3aed);
+}
+.nc-sunset {
+  background-image: linear-gradient(90deg, #ea580c, #db2777);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .nc-amethyst { background-image: linear-gradient(90deg, #c084fc, #818cf8); }
+  :root:not([data-theme='light']) .nc-gold { background-image: linear-gradient(90deg, #fcd34d, #f59e0b); }
+  :root:not([data-theme='light']) .nc-aurora { background-image: linear-gradient(90deg, #34d399, #38bdf8 50%, #a78bfa); }
+  :root:not([data-theme='light']) .nc-sunset { background-image: linear-gradient(90deg, #fb923c, #f472b6); }
+}
+:root[data-theme='dark'] .nc-amethyst { background-image: linear-gradient(90deg, #c084fc, #818cf8); }
+:root[data-theme='dark'] .nc-gold { background-image: linear-gradient(90deg, #fcd34d, #f59e0b); }
+:root[data-theme='dark'] .nc-aurora { background-image: linear-gradient(90deg, #34d399, #38bdf8 50%, #a78bfa); }
+:root[data-theme='dark'] .nc-sunset { background-image: linear-gradient(90deg, #fb923c, #f472b6); }
+
+/* 字体用系统自带的：电脑上大多有，手机上没有就是普通字体 */
+.nf-song {
+  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', STSong, SimSun, serif;
+  font-weight: 700;
+}
+.nf-kai {
+  font-family: 'LXGW WenKai', 'Kaiti SC', STKaiti, KaiTi, BiauKai, serif;
+}
+.nf-round {
+  font-family: 'Yuanti SC', YouYuan, ui-rounded, 'Varela Round', sans-serif;
+}
+
+.pro-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #9333ea, #6366f1);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  font-style: italic;
+}
+.tag.pro-title {
+  color: #7c3aed;
+  border-color: color-mix(in srgb, #7c3aed 45%, transparent);
+  background: color-mix(in srgb, #7c3aed 8%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .tag.pro-title { color: #c4b5fd; }
+}
+:root[data-theme='dark'] .tag.pro-title { color: #c4b5fd; }

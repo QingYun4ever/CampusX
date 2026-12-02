@@ -9,7 +9,7 @@ import { PostCard, RichText } from '../components/PostCard';
 import { Avatar, BoardMark, toneFor, Empty, Field, Modal, PostSkeleton, Tabs, toast, TopBar, Verified } from '../components/ui';
 import { api, uploadImage, type Board, type BoardDetail, type Page, type Post, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
-import { timeAgo } from '../lib/format';
+import { fullTime, timeAgo } from '../lib/format';
 import { LevelBadge } from '../components/Level';
 import { CheckinAll, LevelStrip } from './BoardLevels';
 
@@ -79,6 +79,7 @@ function BoardForm({ board, onClose, quota }: { board?: BoardDetail; onClose: ()
       qc.setQueryData(['board', r.slug], r);
       if (board && board.visibility !== r.visibility) void qc.invalidateQueries();
       else void qc.invalidateQueries({ queryKey: ['boards'] });
+      if (!board) void qc.invalidateQueries({ queryKey: ['wallet'] });
       toast(board ? '已保存' : '创建成功');
       onClose();
       if (!board) nav(`/b/${r.slug}`);
@@ -141,6 +142,7 @@ function BoardForm({ board, onClose, quota }: { board?: BoardDetail; onClose: ()
         {!board && quota?.max != null && (
           <p className="board-quota">
             每位同学最多创建 {quota.max} 个吧，你还可以再建 {Math.max(0, quota.max - quota.used)} 个。
+            {quota.price ? <>建吧要花 <b>{quota.price}</b> 颗紫水晶（你有 {quota.balance ?? 0} 颗）。</> : null}
           </p>
         )}
         <Field label="名称" value={f.name} onChange={(v) => setF({ ...f, name: v })} maxLength={16} counter placeholder="例如：高三2班" />
@@ -241,13 +243,22 @@ function DeleteBoardModal({ board, onClose }: { board: BoardDetail; onClose: () 
   );
 }
 
-type Quota = { used: number; max: number | null };
+type Quota = { used: number; max: number | null; price?: number; minDays?: number; readyAt?: number | null; balance?: number };
+
+/** 不能建吧的原因（管理员没有限制） */
+function quotaBlock(q?: Quota): string | null {
+  if (!q || q.max == null) return null;
+  if (q.readyAt) return `注册满 ${q.minDays ?? 3} 天后才能建吧，${fullTime(q.readyAt)} 以后再来`;
+  if (q.used >= q.max) return `每位同学最多创建 ${q.max} 个吧，你已经建满了`;
+  if (q.price && (q.balance ?? 0) < q.price) return `建吧要 ${q.price} 颗紫水晶，你现在有 ${q.balance ?? 0} 颗`;
+  return null;
+}
 
 export function Boards() {
   const q = useQuery({ queryKey: ['boards'], queryFn: () => api<Board[]>('/boards') });
   const quota = useQuery({ queryKey: ['boards', 'quota'], queryFn: () => api<Quota>('/boards/quota') });
   const [creating, setCreating] = useState(false);
-  const full = !!quota.data?.max && quota.data.used >= quota.data.max;
+  const blocked = quotaBlock(quota.data);
   return (
     <>
       <TopBar
@@ -259,7 +270,7 @@ export function Boards() {
             <button
               className="btn btn-outline sm"
               onClick={() =>
-                full ? toast(`每位同学最多创建 ${quota.data!.max} 个吧，你已经建满了`, 'error') : setCreating(true)
+                blocked ? toast(blocked, 'error') : setCreating(true)
               }
             >
               <Plus size={16} /> 新建

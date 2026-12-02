@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { NameText, ProTags } from './ProName';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BarChart2, Bookmark, ChevronDown, Flag, Heart, Link2, Megaphone, MessageCircle, MoreHorizontal, Pin, PinOff, Quote, Repeat2, SmilePlus, Trash2, TrendingUp, UserX } from 'lucide-react';
@@ -740,7 +741,8 @@ function SiteRoleTags({ author }: { author: Post['author'] }) {
   return (
     <>
       {author.role === 'admin' && <span className="tag">管理员</span>}
-      {author.role === 'bot' && <span className="tag bot">AI</span>}
+      {author.role === 'bot' && <span className="tag bot">{author.appBot ? '机器人' : 'AI'}</span>}
+      <ProTags user={author} />
     </>
   );
 }
@@ -776,7 +778,7 @@ function Head({ post }: { post: Post; opId?: number }) {
   return (
     <div className="post-head">
       <Link to={`/u/${post.author.username}`} className="name" onClick={stop} data-admin={post.author.role === 'admin' || undefined}>
-        {post.author.displayName}
+        <NameText user={post.author} />
       </Link>
       <Verified user={post.author} size={17} />
       <SiteRoleTags author={post.author} />
@@ -938,7 +940,7 @@ export function PostMain({ post: item, onDeleted }: { post: Post; onDeleted?: ()
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Link to={`/u/${post.author.username}`} className="name" data-admin={post.author.role === 'admin' || undefined}>
-              {post.author.displayName}
+              <NameText user={post.author} />
             </Link>
             <Verified user={post.author} />
             <SiteRoleTags author={post.author} />

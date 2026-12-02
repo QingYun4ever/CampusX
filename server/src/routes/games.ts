@@ -12,7 +12,7 @@
 import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { record, spend, sumToday } from '../crystals.ts';
+import { markDaily, record, spend, sumToday } from '../crystals.ts';
 import { all, get, now, run, tx } from '../db.ts';
 import { cardName, CrystalCards, GEMS, type CardView, type Gem } from '../games/crystal-cards.ts';
 import { dayOf } from '../levels.ts';
@@ -233,6 +233,8 @@ function finish(room: Room) {
       }
     }
     for (const s of room.seats) s.stakeRef = null;
+    // 每日任务「玩完一局晶牌」：打到最后、没中途离开的人都算
+    for (const s of room.seats) if (active(s) && !s.bot) markDaily(s.userId!, 'game');
     room.status = 'finished';
     saveRoom(room, { winner: winner.userId, pot });
   });

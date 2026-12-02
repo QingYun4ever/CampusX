@@ -105,8 +105,8 @@ function Halos() {
         {DECORATIONS.map((d, i) => {
           const on = me.avatarDecoration === d.id;
           const price = prices[d.id] ?? 0;
-          // 老服务器没有价格：都当作已解锁
-          const has = !d.id || owned.has(d.id) || !w.data || prices[d.id] === undefined;
+          // 老服务器没有价格：都当作已解锁。Pro 专属的：开着 Pro 就能戴
+          const has = d.pro ? !!me.pro : !d.id || owned.has(d.id) || !w.data || prices[d.id] === undefined;
           return (
             <article className={`market-halo enter ${on ? 'on' : ''}`} style={{ '--i': i } as CSSProperties} key={d.id || 'none'}>
               <div className="market-halo-stage">
@@ -114,8 +114,11 @@ function Halos() {
               </div>
               <h3>{d.name}</h3>
               <p>{d.description}</p>
-              {!has && <span className="market-price"><CrystalAmount n={price} size={14} /></span>}
-              {has ? (
+              {d.pro && <span className="market-price pro-only">Pro 专属</span>}
+              {!has && !d.pro && <span className="market-price"><CrystalAmount n={price} size={14} /></span>}
+              {!has && d.pro ? (
+                <Link className="btn sm btn-outline" to="/pro">开通 Pro</Link>
+              ) : has ? (
                 <button
                   className={`btn sm ${on ? 'btn-outline' : 'btn-primary'}`}
                   disabled={on || busy !== null || w.isPending}

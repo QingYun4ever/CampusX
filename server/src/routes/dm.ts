@@ -16,6 +16,7 @@ import { assertEmojis, markEmojisSent } from '../moderation.ts';
 import { HttpError, me, parse } from '../util.ts';
 import { USER_COLS, userPublic } from './users-common.ts';
 import { groupUnreadCount } from './groups.ts';
+import { onDirectMessage, pressButton, type BotMarkup } from '../bots.ts';
 
 const PAGE = 50;
 const MAX_LEN = 2000;
@@ -138,7 +139,34 @@ function message(r: Row, images: string[]) {
     deleted,
     createdAt: r.created_at as number,
     images: deleted ? [] : images,
+    /** 机器人消息带的按钮 */
+    markup: deleted || !r.markup ? null : (JSON.parse(r.markup as string) as BotMarkup),
+    editedAt: (r.edited_at as number | null) ?? null,
   };
+}
+
+/** 机器人发私信（bots.ts）：可以带图片和按钮。images 是已经检查过的图片 */
+export async function storeBotMessage(botId: number, userId: number, content: string, images: UploadedImage[], markup: BotMarkup | null) {
+  const filenames: string[] = [];
+  try {
+    if (images.length) await fs.mkdir(dmUploads, { recursive: true, mode: 0o700 });
+    for (const { buffer, ext } of images) {
+      const filename = `${randomBytes(12).toString('base64url')}.${ext}`;
+      const handle = await fs.open(path.join(dmUploads, filename), 'wx', 0o600);
+      filenames.push(filename);
+      try {
+        await handle.writeFile(buffer);
+      } finally {
+        await handle.close();
+      }
+    }
+    const msg = storeMessage(botId, userId, content, filenames, []);
+    if (markup) run('UPDATE dm_messages SET markup = $m WHERE id = $id', { m: JSON.stringify(markup), id: msg.id });
+    return { ...msg, markup };
+  } catch (err) {
+    await Promise.allSettled(filenames.map(removeImage));
+    throw err;
+  }
 }
 
 function peerOf(username: string, meId: number) {
@@ -230,9 +258,17 @@ export async function dmRoutes(app: FastifyInstance) {
           after,
         }).map((r) => r.id)
       : [];
+    // 机器人改过的消息（编辑按钮面板）：最近一分钟内改过的一起带回去
+    const edited = after
+      ? all(`SELECT * FROM dm_messages WHERE ${pair} AND id <= $after AND deleted = 0 AND edited_at > $since ORDER BY id DESC LIMIT 50`, {
+          me: user.id, p: peer.id, after, since: now() - 60_000,
+        })
+      : [];
+    const editedImages = imagesFor(edited.map((r) => r.id as number));
     return {
       peer,
       messages: rows.map((r) => message(r, images.get(r.id) ?? [])),
+      edited: edited.map((r) => message(r, editedImages.get(r.id) ?? [])),
       hasMore: !after && rows.length >= PAGE,
       peerReadUpTo: peerReadUpTo(user.id, peer.id),
       deletedIds,
@@ -248,7 +284,9 @@ export async function dmRoutes(app: FastifyInstance) {
       const { content } = parse(textMessageSchema, req.body);
       const emojis = plainEmojiFiles(content);
       assertEmojis(emojis);
-      return storeMessage(user.id, peer.id, content, [], emojis);
+      const msg = storeMessage(user.id, peer.id, content, [], emojis);
+      if (peer.role === 'bot') onDirectMessage(peer.id, user.id, msg);
+      return msg;
     }
 
     const { content, images } = await readImageMessage(req);
@@ -267,7 +305,9 @@ export async function dmRoutes(app: FastifyInstance) {
           await handle.close();
         }
       }
-      return storeMessage(user.id, peer.id, content, filenames, emojis);
+      const msg = storeMessage(user.id, peer.id, content, filenames, emojis);
+      if (peer.role === 'bot') onDirectMessage(peer.id, user.id, msg);
+      return msg;
     } catch (err) {
       const cleanup = await Promise.allSettled(filenames.map(removeImage));
       for (const result of cleanup) {
@@ -312,6 +352,14 @@ export async function dmRoutes(app: FastifyInstance) {
       me: user.id,
     });
     return { ok: true };
+  });
+
+  /** 点了机器人消息上的按钮：交给机器人，等它几秒钟回一句提示 */
+  app.post('/dm/messages/:id/callback', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
+    const user = me(req);
+    const id = Number((req.params as { id: string }).id);
+    const { data } = parse(z.object({ data: z.string().max(64) }), req.body);
+    return pressButton(user.id, id, data);
   });
 
   /** 撤回自己的消息（双方都看不到内容） */

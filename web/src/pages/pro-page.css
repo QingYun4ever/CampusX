@@ -1,0 +1,144 @@
+.pro-page {
+  padding: 0 16px 48px;
+}
+.pro-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 0 22px;
+  text-align: center;
+}
+.pro-hero .pro-badge {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.pro-hero h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 800;
+}
+.pro-hero p {
+  margin: 0;
+  font-size: 14px;
+  max-width: 320px;
+}
+.pro-price {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 18px;
+  margin: 4px 0;
+}
+.pro-hero .btn {
+  min-width: 160px;
+}
+.pro-perks {
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.pro-perk {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  background: var(--bg);
+}
+.pro-perk + .pro-perk {
+  border-top: 1px solid var(--line);
+}
+.pro-perk > svg {
+  flex: none;
+  margin-top: 1px;
+  color: #8b5cf6;
+}
+.pro-perk b {
+  font-size: 15px;
+}
+.pro-section {
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pro-section h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+}
+.pro-section .btn-primary {
+  align-self: flex-start;
+}
+.pro-section.locked .pro-chips,
+.pro-section.locked .pro-frames {
+  opacity: 0.6;
+}
+.pro-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.pro-preview-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.pro-label {
+  font-weight: 700;
+  font-size: 14px;
+}
+.pro-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pro-chip {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+}
+.pro-chip.on {
+  border-color: #8b5cf6;
+  box-shadow: 0 0 0 1px #8b5cf6;
+  background: color-mix(in srgb, #8b5cf6 8%, transparent);
+}
+.pro-chip:disabled {
+  cursor: default;
+}
+.pro-frames {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.pro-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.pro-frame b {
+  font-size: 14px;
+}
+.pro-note {
+  margin-top: 28px;
+  text-align: center;
+}

@@ -85,6 +85,8 @@ interface S3Request {
   query?: Record<string, string>;
   headers?: Record<string, string>;
   body?: { file: string; size: number } | Buffer;
+  /** 要原样的二进制响应（下载备份） */
+  raw?: boolean;
 }
 
 /** 限速：所有上传共用一个令牌桶 */
@@ -104,7 +106,7 @@ function throttle(rate: number) {
   });
 }
 
-function s3(req: S3Request): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+function s3(req: S3Request): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string; buffer: Buffer }> {
   const r = remote!;
   const amzDate = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const day = amzDate.slice(0, 8);
@@ -144,10 +146,16 @@ function s3(req: S3Request): Promise<{ status: number; headers: http.IncomingHtt
       headers,
       timeout: 120_000,
     }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (c: string) => { if (body.length < 256 * 1024) body += c; });
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (req.raw || size <= 256 * 1024) chunks.push(c);
+      });
+      res.on('end', () => {
+        const buffer = Buffer.concat(chunks);
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: req.raw ? '' : buffer.toString('utf8'), buffer });
+      });
       res.on('error', reject);
     });
     q.on('timeout', () => q.destroy(new Error('对象存储请求超时')));
@@ -441,6 +449,51 @@ export function objectStoreStats() {
     ...stats,
   };
 }
+
+/* ---------------- 备份用：私有对象（不加 public-read） ---------------- */
+
+/**
+ * 备份文件放在同一个存储桶的 backups/ 下。注意存储桶设了匿名只读的策略，知道名字就能下载，
+ * 所以备份在传上来之前已经加密（backup.ts），这里只负责传输。
+ */
+export const backupRemote = {
+  enabled: () => remote !== null,
+  async put(key: string, body: Buffer) {
+    const r = await s3({ method: 'PUT', key, headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }, body });
+    if (r.status !== 200) throw new Error(`上传失败：${errorOf(r)}`);
+  },
+  async get(key: string) {
+    const r = await s3({ method: 'GET', key, raw: true });
+    if (r.status !== 200) throw new Error(r.status === 404 ? '对象存储里没有这个文件' : `下载失败：${r.status}`);
+    return r.buffer;
+  },
+  async exists(key: string) {
+    const r = await s3({ method: 'HEAD', key });
+    return r.status === 200;
+  },
+  async list(prefix: string) {
+    const out: { key: string; size: number; modified: number }[] = [];
+    let token = '';
+    const base = remote!.prefix;
+    for (let i = 0; i < 50; i++) {
+      const r = await s3({ method: 'GET', key: '', query: { 'list-type': '2', prefix: base + prefix, 'max-keys': '1000', ...(token ? { 'continuation-token': token } : {}) } });
+      if (r.status !== 200) throw new Error(`列目录失败：${errorOf(r)}`);
+      for (const m of r.body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+        const key = /<Key>([^<]+)<\/Key>/.exec(m[1])?.[1]?.replace(/&amp;/g, '&');
+        if (!key) continue;
+        out.push({
+          key: key.slice(base.length),
+          size: Number(/<Size>(\d+)<\/Size>/.exec(m[1])?.[1] ?? 0),
+          modified: Date.parse(/<LastModified>([^<]+)<\/LastModified>/.exec(m[1])?.[1] ?? '') || 0,
+        });
+      }
+      token = /<NextContinuationToken>([^<]+)</.exec(r.body)?.[1] ?? '';
+      if (!token) break;
+    }
+    return out;
+  },
+  del: (key: string) => deleteObject(key),
+};
 
 /** 测试用 */
 export const _s3ForTest = { s3, putFile, deleteObject, listKeys, publicUrl, startBackfill, flushUsage };

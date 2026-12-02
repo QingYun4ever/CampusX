@@ -22,6 +22,9 @@ import {
   Trash2,
   Users as UsersIcon,
   X,
+  BotMessageSquare,
+  Gem,
+  DatabaseBackup,
 } from 'lucide-react';
 import { ContentLink } from '../components/ContentLink';
 import { InfiniteList, useInfiniteList } from '../components/Feed';
@@ -34,6 +37,7 @@ import { useMe } from '../lib/auth';
 import { fullTime, timeAgo } from '../lib/format';
 import { StickersAdminPage } from './AdminStickers';
 import { LoadAdminPage } from './AdminLoad';
+import { BackupAdminPage, BotsAdminPage, ProAdminPage } from './AdminExtra';
 
 /* ---------------- 类型 ---------------- */
 interface Stats {
@@ -858,6 +862,9 @@ export function Admin() {
     ['/admin/load', '负载', Gauge],
     ['/admin/site', '站点', Megaphone],
     ['/admin/assistant', 'AI 助手', Bot],
+    ['/admin/bots', '机器人', BotMessageSquare],
+    ['/admin/pro', 'Pro', Gem],
+    ['/admin/backups', '备份', DatabaseBackup],
     ['/admin/invites', '邀请码', Ticket],
     ['/admin/users', '用户', UsersIcon],
   ];
@@ -895,6 +902,9 @@ export function Admin() {
             <Route path="load" element={<LoadAdminPage head={(right) => <PageHead title="负载" sub="卡顿是服务器慢还是网络慢" right={right} />} />} />
             <Route path="site" element={<SitePage />} />
             <Route path="assistant" element={<AssistantPage />} />
+            <Route path="bots" element={<BotsAdminPage head={(right) => <PageHead title="机器人" sub="同学建的机器人：自动回复、定时发帖、开发者接口" right={right} />} />} />
+            <Route path="pro" element={<ProAdminPage head={(right) => <PageHead title="校墙 Pro" sub="用紫水晶开通的会员：价格、赠送、头衔管理" right={right} />} />} />
+            <Route path="backups" element={<BackupAdminPage head={(right) => <PageHead title="备份" sub="每天自动备份数据库和私信图片，加密后上传到对象存储" right={right} />} />} />
             <Route path="invites" element={<InvitesPage />} />
             <Route path="users" element={<Users />} />
             <Route path="*" element={<Navigate to="/admin" replace />} />

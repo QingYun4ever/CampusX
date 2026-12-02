@@ -68,6 +68,18 @@
   --avatar-ring: #f5c542;
   --avatar-glow: #ffb300;
 }
+.avatar[data-avatar-decoration='amethyst'] {
+  --avatar-ring: #a855f7;
+  --avatar-glow: #c084fc;
+}
+.avatar[data-avatar-decoration='goldleaf'] {
+  --avatar-ring: #f59e0b;
+  --avatar-glow: #fbbf24;
+}
+.avatar[data-avatar-decoration='galaxy'] {
+  --avatar-ring: #6366f1;
+  --avatar-glow: #8b5cf6;
+}
 .avatar[data-avatar-decoration],
 .new-pill .stack .avatar[data-avatar-decoration],
 .face-stack .avatar[data-avatar-decoration] {
@@ -221,6 +233,9 @@
   .avatar.framed.live .spin.rev {
     animation-direction: reverse;
     animation-duration: 18s;
+  }
+  .avatar.framed.live .spin.slow {
+    animation-duration: 40s;
   }
   .avatar.framed.live .petal-fall {
     animation: frame-petal 5s ease-in infinite;

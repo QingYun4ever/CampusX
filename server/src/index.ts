@@ -33,6 +33,11 @@ import { securityRoutes } from './routes/security.ts';
 import { userRoutes } from './routes/users.ts';
 import { HttpError } from './util.ts';
 import { trustProxyFn } from './ip.ts';
+import { backupRoutes } from './routes/backup.ts';
+import { startBackups } from './backup.ts';
+import { botRoutes } from './routes/bots.ts';
+import { registerBotApi, startBots } from './bots.ts';
+import { sweepExpiredPro } from './pro.ts';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -41,7 +46,13 @@ declare module 'fastify' {
 }
 
 const app = Fastify({
-  logger: { level: process.env.LOG_LEVEL ?? 'info' },
+  logger: {
+    level: process.env.LOG_LEVEL ?? 'info',
+    // 机器人接口的地址里带着 token，日志里抹掉
+    serializers: {
+      req: (req) => ({ method: req.method, url: req.url.replace(/\/bot\d+:[^/?]+/, '/bot<token>'), remoteAddress: req.ip }),
+    },
+  },
   trustProxy: config.trustProxyHops ? trustProxyFn(config.trustProxyHops) : false,
   bodyLimit: 1024 * 1024,
 });
@@ -88,6 +99,8 @@ const PUBLIC_API = [
 ];
 app.addHook('preHandler', async (req) => {
   const url = req.url.split('?')[0];
+  // 机器人接口用地址里的 token 认证（bots.ts）
+  if (/^\/api\/bot\d+:/.test(url)) return;
   if (url.startsWith('/api/') && !PUBLIC_API.includes(url) && !req.user) {
     throw new HttpError(401, '请先登录');
   }
@@ -127,12 +140,25 @@ await app.register(
     await api.register(videoRoutes);
     await api.register(emojiPackRoutes);
     await api.register(loadRoutes);
+    await api.register(backupRoutes);
+    await api.register(botRoutes);
   },
   { prefix: '/api' },
 );
 
+registerBotApi(app);
 startSiteUploads();
 startObjectStore();
+startBackups();
+startBots();
+sweepExpiredPro();
+setInterval(() => {
+  try {
+    sweepExpiredPro();
+  } catch (err) {
+    app.log.error({ err }, '清理过期 Pro 失败');
+  }
+}, 10 * 60_000).unref();
 registerSiteUploadRoutes(app);
 await startVideos();
 registerVideoFiles(app);

@@ -160,7 +160,7 @@ export function Games() {
                 开房间可以设押注（0 / 5 / 10 / 20 颗紫水晶），进房时扣，赢家拿走全部；开局前退出原样退回。每天押注最多 {d.rules.stakeDailyCap} 颗。
               </li>
             </ul>
-            <p className="muted small">紫水晶只能靠签到、被赞、活动获得，不能用钱买，也不能换成钱。规则引擎来自开源项目 uno-engine（MIT 协议）。</p>
+            <p className="muted small">规则引擎来自开源项目 uno-engine（MIT 协议）。</p>
           </section>
         </>
       )}

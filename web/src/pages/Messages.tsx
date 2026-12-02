@@ -16,14 +16,16 @@ import {
 } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Copy, ImagePlus, MessageSquarePlus, Search, Send, Trash2, Undo2, Users } from 'lucide-react';
+import {
+  AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Copy, ImagePlus, MessageSquarePlus, Search, Send, Trash2, Undo2, Users, ExternalLink, SquareSlash,
+} from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { PlainText } from '../components/PostCard';
 import { useBlockToggle } from '../components/Safety';
 import { emojiText } from '../lib/customEmoji';
 import { Avatar, Empty, Modal, Spinner, toast, Verified } from '../components/ui';
 import { isAndroid } from '../lib/android';
-import { api, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
+import { api, type BotInfo, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
 import { useEscape } from '../lib/escape';
 import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './DmImage';
@@ -290,6 +292,15 @@ function ChatView({ username }: { username: string }) {
   const loadingOlder = useRef(false);
   // 发送响应可能先收到更大的 id；轮询只推进自己读过的游标。
   const pollCursor = useRef(0);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const isBot = peer?.role === 'bot' && !!peer.appBot;
+  const botInfo = useQuery({
+    queryKey: ['bot-info', username],
+    queryFn: () => api<BotInfo>(`/bots/info/${username}`),
+    enabled: isBot,
+    staleTime: 60_000,
+  });
+  const commands = botInfo.data?.commands ?? [];
 
   const markRead = useCallback(() => {
     api(`/dm/with/${username}/read`, { method: 'POST' })
@@ -340,6 +351,10 @@ function ChatView({ username }: { username: string }) {
         if (r.messages.length) {
           setMsgs((m) => merge(m, r.messages));
           if (r.messages.some((x) => x.senderId !== me.id)) markRead();
+        }
+        if (r.edited?.length) {
+          const ed = new Map(r.edited.map((x) => [x.id, x]));
+          setMsgs((m) => (m.some((x) => ed.has(x.id) && ed.get(x.id)!.editedAt !== x.editedAt) ? m.map((x) => ed.get(x.id) ?? x) : m));
         }
         if (r.deletedIds.length) {
           const del = new Set(r.deletedIds);
@@ -398,11 +413,11 @@ function ChatView({ username }: { username: string }) {
     }
   };
 
-  const send = async (retry?: ChatMessage) => {
-    const text = retry ? retry.content : draft.trim();
-    const attachments = retry ? retry.localImages : files;
+  const send = async (retry?: ChatMessage, quick?: string) => {
+    const text = retry ? retry.content : quick ?? draft.trim();
+    const attachments = retry ? retry.localImages : quick ? undefined : files;
     if (!text && !attachments?.length) return;
-    if (!retry) {
+    if (!retry && quick == null) {
       setDraft('');
       setFiles([]);
       emojiRange.current = null;
@@ -434,6 +449,30 @@ function ChatView({ username }: { username: string }) {
       toast((e as Error).message, 'error');
     }
   };
+
+  /** 点了机器人消息下面的按钮 */
+  const press = async (m: DmMessage, b: { text: string; data?: string; url?: string }) => {
+    if (b.url) {
+      window.open(b.url, '_blank', 'noopener');
+      return;
+    }
+    try {
+      const r = await api<{ text: string; alert: boolean }>(`/dm/messages/${m.id}/callback`, { body: { data: b.data } });
+      if (r.text) (r.alert ? alert(r.text) : toast(r.text));
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+  // 机器人最近一条带键盘的消息：键盘一直显示在输入框上面，直到它发了 removeKeyboard
+  const replyKeyboard = (() => {
+    if (!isBot) return null;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const mk = msgs[i].senderId !== me.id ? msgs[i].markup : null;
+      if (mk?.removeKeyboard) return null;
+      if (mk?.keyboard?.length) return mk.keyboard;
+    }
+    return null;
+  })();
 
   const chooseImages = (e: ChangeEvent<HTMLInputElement>) => {
     const chosen = Array.from(e.currentTarget.files ?? []);
@@ -540,8 +579,11 @@ function ChatView({ username }: { username: string }) {
               <span className="name">
                 <span className="ellipsis" data-admin={peer.role === 'admin' || undefined}>{peer.displayName}</span>
                 <Verified user={peer} size={15} />
+                {isBot && <span className="tag bot">机器人</span>}
               </span>
-              <span className={`dm-status ${isOnline(peer) ? 'on' : ''}`}>{lastSeen(peer)}</span>
+              <span className={`dm-status ${isOnline(peer) ? 'on' : ''}`}>
+                {isBot ? (botInfo.data?.disabled ? '已停用' : `@${peer.username}`) : lastSeen(peer)}
+              </span>
             </span>
           </Link>
         )}
@@ -554,7 +596,14 @@ function ChatView({ username }: { username: string }) {
           <div className="dm-hello">
             <Avatar src={peer?.avatar} name={peer?.displayName ?? ''} size={72} decoration={peer?.avatarDecoration} />
             <b data-admin={peer?.role === 'admin' || undefined}>{peer?.displayName}</b>
-            <span>还没有消息，打个招呼吧 👋</span>
+            {isBot ? (
+              <>
+                <span>{peer?.bio || '这是一个机器人。'}</span>
+                <button className="btn btn-primary" onClick={() => void send(undefined, '/start')}>开始</button>
+              </>
+            ) : (
+              <span>还没有消息，打个招呼吧 👋</span>
+            )}
           </div>
         ) : (
           <div className="dm-msgs">
@@ -593,9 +642,24 @@ function ChatView({ username }: { username: string }) {
                           </div>
                         )}
                         {m.content && <PlainText text={m.content} />}
+                        {!mine && !!m.markup?.inline?.length && (
+                          <div className="dm-inline-kb">
+                            {m.markup.inline.map((row, ri) => (
+                              <div className="dm-inline-row" key={ri}>
+                                {row.map((b, bi) => (
+                                  <button type="button" key={bi} onClick={() => void press(m, b)}>
+                                    {b.text}
+                                    {b.url && <ExternalLink size={12} />}
+                                  </button>
+                                ))}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </>
                     )}
                     <span className="dm-meta">
+                      {m.editedAt && !m.deleted ? '已编辑 ' : ''}
                       {hm(m.createdAt)}
                       {mine &&
                         (m.failed ? (
@@ -688,7 +752,47 @@ function ChatView({ username }: { username: string }) {
             ))}
           </div>
         )}
+        {replyKeyboard && (
+          <div className="dm-reply-kb">
+            {replyKeyboard.map((row, ri) => (
+              <div className="dm-reply-row" key={ri}>
+                {row.map((t, ti) => (
+                  <button type="button" key={ti} onClick={() => void send(undefined, t)}>{t}</button>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+        {cmdOpen && commands.length > 0 && (
+          <div className="dm-cmd-menu" role="menu">
+            {commands.map((c) => (
+              <button
+                type="button"
+                key={c.command}
+                onClick={() => {
+                  setCmdOpen(false);
+                  void send(undefined, `/${c.command}`);
+                }}
+              >
+                <b>/{c.command}</b>
+                <span className="muted">{c.description}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="dm-compose-row">
+          {isBot && commands.length > 0 && (
+            <button
+              type="button"
+              className={`icon-btn accent dm-cmd-btn ${cmdOpen ? 'on' : ''}`}
+              onClick={() => setCmdOpen((v) => !v)}
+              aria-label="命令菜单"
+              aria-expanded={cmdOpen}
+              title="命令菜单"
+            >
+              <SquareSlash size={20} />
+            </button>
+          )}
           <input ref={fileInput} type="file" accept={DM_IMAGE_TYPES.join(',')} multiple hidden onChange={chooseImages} />
           <button
             type="button"
