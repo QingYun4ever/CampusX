@@ -513,6 +513,16 @@ export function ProAdminPage({ head }: { head: Head }) {
       toast((e as Error).message, 'error');
     }
   };
+  const revokeVerified = async (username: string) => {
+    if (!confirm(`收回 @${username} 的 Pro 蓝 V？收回后 TA 不能再领（以后可以在这里恢复）。`)) return;
+    try {
+      await api('/admin/pro/revoke-verified', { body: { username } });
+      toast('已收回蓝 V');
+      void qc.invalidateQueries();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
   const changed = JSON.stringify(f) !== JSON.stringify(q.data.config);
   return (
     <>
@@ -561,6 +571,7 @@ export function ProAdminPage({ head }: { head: Head }) {
                     <div className="muted small">到 {fullTime(m.until)}</div>
                   </div>
                   <button className="btn btn-outline sm" onClick={() => void clearTitle(m.username)}>清除头衔</button>
+                  <button className="btn btn-outline sm" onClick={() => void revokeVerified(m.username)}>收回蓝 V</button>
                 </div>
               ))}
             </div>

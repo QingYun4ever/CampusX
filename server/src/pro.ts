@@ -4,8 +4,9 @@
  * Pro 有的：
  * - 名字前的 Pro 标识；名字颜色、名字字体、自定义头衔（到期后自动不显示，设置保留，续费后回来）
  * - 3 个 Pro 专属头像框（到期后自动取下）
- * - 签到收益翻倍；被赞每天最多 40 颗（普通 20）
+ * - 签到收益翻倍；被赞每天最多 80 颗（普通 40）
  * - 每 30 天一次免费补签
+ * - 蓝 V 认证：自己领（要有头像、注册满 3 天），Pro 期间名字后面显示蓝 V；管理员可以收回
  * - 机器人：2 个聊天机器人 + 1 个开发者机器人，聊天机器人每天能回的次数更多（普通用户 1 个聊天机器人）
  *
  * 紫水晶只能在站内获得和使用，Pro 也只能用紫水晶买，不收钱。
@@ -42,7 +43,7 @@ export function saveProConfig(c: ProConfig) {
 
 export const PRO_PERKS = {
   checkinMultiplier: 2,
-  likedDailyCap: 40,
+  likedDailyCap: 80,
   /** 每多少天一次免费补签 */
   freeMakeupDays: 30,
   /** 聊天机器人、开发者机器人各能建几个（普通用户 1 个聊天机器人，不能建开发者机器人） */
@@ -63,17 +64,50 @@ export const proUntilOf = (userId: number) =>
 export const isPro = (userId: number, t = now()) => proUntilOf(userId) > t;
 export const isProDecoration = (id: string) => (PRO_DECORATIONS as readonly string[]).includes(id);
 
-/** 序列化用户时用：到期了就不显示 Pro 的东西 */
-export function proFields(r: { pro_until?: unknown; name_color?: unknown; name_font?: unknown; pro_title?: unknown }, t = now()) {
+export const PRO_VERIFIED_NOTE = '校墙 Pro 认证';
+
+/**
+ * 序列化用户时用：到期了就不显示 Pro 的东西。
+ * 领了 Pro 蓝 V、又没有管理员给的认证时，直接把 verified 置上（放在 verified 后面展开），
+ * 这样所有显示蓝 V 的地方不用改；管理员给的认证优先，说明不变。
+ */
+export function proFields(r: { pro_until?: unknown; name_color?: unknown; name_font?: unknown; pro_title?: unknown; pro_verified?: unknown; verified?: unknown }, t = now()) {
   const pro = Number(r.pro_until ?? 0) > t;
+  const proVerified = pro && Number(r.pro_verified ?? 0) === 1;
   return {
     pro,
     nameColor: pro ? String(r.name_color ?? '') : '',
     nameFont: pro ? String(r.name_font ?? '') : '',
     proTitle: pro ? String(r.pro_title ?? '') : '',
+    ...(proVerified && !r.verified ? { verified: true, verifiedNote: PRO_VERIFIED_NOTE } : {}),
   };
 }
-export const PRO_COLS = 'u.pro_until, u.name_color, u.name_font, u.pro_title';
+/** 只要认证的两个字段（引用卡片这类只显示名字和蓝 V 的地方） */
+export function proVerifiedOf(r: { verified?: unknown; verified_note?: unknown; pro_until?: unknown; pro_verified?: unknown }) {
+  if (r.verified) return { verified: true, verifiedNote: String(r.verified_note ?? '') };
+  const on = Number(r.pro_until ?? 0) > now() && Number(r.pro_verified ?? 0) === 1;
+  return { verified: on, verifiedNote: on ? PRO_VERIFIED_NOTE : '' };
+}
+export const PRO_COLS = 'u.pro_until, u.name_color, u.name_font, u.pro_title, u.pro_verified';
+
+export const PRO_VERIFY_MIN_DAYS = 3;
+/** 领 / 取消 Pro 蓝 V */
+export function setProVerified(userId: number, on: boolean) {
+  const u = get<{ pro_until: number; pro_verified: number; avatar: string | null; created_at: number; verified: number }>(
+    'SELECT pro_until, pro_verified, avatar, created_at, verified FROM users WHERE id = $u', { u: userId },
+  );
+  if (!u) throw new HttpError(404, '用户不存在');
+  if (!on) {
+    if (u.pro_verified === 1) run('UPDATE users SET pro_verified = 0 WHERE id = $u', { u: userId });
+    return;
+  }
+  if (u.pro_until <= now()) throw new HttpError(403, '开通 Pro 后才能领蓝 V');
+  if (u.pro_verified === -1) throw new HttpError(403, '你的蓝 V 被管理员收回了，不能再领');
+  if (u.verified) throw new HttpError(400, '你已经有管理员给的认证了');
+  if (!u.avatar) throw new HttpError(400, '先设置一个头像再领蓝 V');
+  if (now() - u.created_at < PRO_VERIFY_MIN_DAYS * 86_400_000) throw new HttpError(400, `注册满 ${PRO_VERIFY_MIN_DAYS} 天后才能领蓝 V`);
+  run('UPDATE users SET pro_verified = 1 WHERE id = $u', { u: userId });
+}
 
 export function buyPro(userId: number, quote: Pick<ProConfig, 'price' | 'days'>) {
   const c = getProConfig();
@@ -122,8 +156,8 @@ export function setProStyle(userId: number, body: z.infer<typeof proStyleSchema>
 
 export function proStatus(userId: number) {
   const c = getProConfig();
-  const r = get<{ pro_until: number; name_color: string; name_font: string; pro_title: string }>(
-    'SELECT pro_until, name_color, name_font, pro_title FROM users WHERE id = $u', { u: userId },
+  const r = get<{ pro_until: number; name_color: string; name_font: string; pro_title: string; pro_verified: number; verified: number }>(
+    'SELECT pro_until, name_color, name_font, pro_title, pro_verified, verified FROM users WHERE id = $u', { u: userId },
   )!;
   const t = now();
   return {
@@ -135,6 +169,8 @@ export function proStatus(userId: number) {
     perks: PRO_PERKS,
     // 设置一直保留，到期只是不显示
     style: { nameColor: r.name_color, nameFont: r.name_font, proTitle: r.pro_title },
+    /** 蓝 V：claimed 领了，revoked 被收回，admin 已经有管理员给的认证 */
+    verify: { claimed: r.pro_verified === 1, revoked: r.pro_verified === -1, admin: !!r.verified, minDays: PRO_VERIFY_MIN_DAYS },
     options: { decorations: PRO_DECORATIONS, nameColors: NAME_COLORS, nameFonts: NAME_FONTS, titleMax: TITLE_MAX },
   };
 }

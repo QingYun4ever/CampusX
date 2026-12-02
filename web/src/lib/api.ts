@@ -904,12 +904,16 @@ export interface GameSeat {
   cards: number;
   yelled: boolean;
 }
+export type BotLevel = 'easy' | 'normal' | 'hard';
 export interface GameRoomView {
   id: number;
   version: number;
   status: 'waiting' | 'playing' | 'finished' | 'cancelled';
   stake: number;
   solo: boolean;
+  /** 旧服务器没有 */
+  level?: BotLevel;
+  winReward?: number;
   isHost: boolean;
   mySeat: number;
   seats: GameSeat[];
@@ -929,16 +933,41 @@ export interface GameRoomView {
   recent: { seat: number; card: GameCard; seq: number }[];
   discard: number;
   turnMs: number;
-  result: { winnerSeat: number; payeeSeat: number | null; pot: number; reward: number } | null;
+  result: { winnerSeat: number; payeeSeat: number | null; pot: number; reward: number; points?: number } | null;
   next: number | null;
   serverNow: number;
 }
 export interface GameLobby {
-  rules: { stakes: number[]; stakeDailyCap: number; winReward: number; winRewardDaily: number; maxSeats: number; turnMs: number };
+  rules: {
+    stakes: number[];
+    stakeDailyCap: number;
+    winReward: number;
+    winRewardDaily: number;
+    maxSeats: number;
+    turnMs: number;
+    winRewards?: Record<BotLevel | 'pvp', number>;
+    points?: Record<BotLevel | 'pvp', number>;
+  };
   myRoom: number | null;
-  rooms: { id: number; stake: number; host: string; seats: { name: string; avatar: string | null; decoration: AvatarDecoration; bot: boolean }[] }[];
+  rooms: { id: number; stake: number; host: string; level?: BotLevel; seats: { name: string; avatar: string | null; decoration: AvatarDecoration; bot: boolean }[] }[];
   today: { rewardLeft: number; stakeLeft: number };
   stats: { played: number; won: number };
+}
+
+export interface GameLeaderItem {
+  rank: number;
+  points: number;
+  wins: number;
+  hard: number;
+  pvp: number;
+  user: { id: number; username: string; displayName: string; avatar: string | null; avatarDecoration: AvatarDecoration };
+}
+export interface GameLeaderboard {
+  range: 'week' | 'all';
+  since: number;
+  items: GameLeaderItem[];
+  me: GameLeaderItem | null;
+  points: Record<BotLevel | 'pvp', number>;
 }
 
 /* ---------- 校墙 Pro ---------- */
@@ -950,6 +979,8 @@ export interface ProStatus {
   enabled: boolean;
   perks: { checkinMultiplier: number; likedDailyCap: number; freeMakeupDays: number; chatBots: number; devBots: number };
   style: { nameColor: string; nameFont: string; proTitle: string };
+  /** 蓝 V：claimed 领了，revoked 被管理员收回，admin 已经有管理员给的认证（旧服务器没有） */
+  verify?: { claimed: boolean; revoked: boolean; admin: boolean; minDays: number };
   options: { decorations: string[]; nameColors: string[]; nameFonts: string[]; titleMax: number };
 }
 

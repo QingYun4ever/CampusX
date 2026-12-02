@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Ban, Flag, ImagePlus, Lock, Reply, Send, Trash2, X } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { PlainText } from '../components/PostCard';
+import { JumboEmoji, jumboEmoji } from '../components/AnimatedEmoji';
 import { ReportDialog } from '../components/Safety';
 import { Avatar, Empty, openGallery, Spinner, toast, Verified } from '../components/ui';
 import { NameText } from '../components/ProName';
@@ -440,7 +441,7 @@ function Message({
           <Reply size={12} /> <b>{m.reply.name}</b> <span className="ellipsis">{m.reply.content}</span>
         </button>
       )}
-      {m.content && <PlainText text={m.content} />}
+      {m.content && (m.images.length === 0 && jumboEmoji(m.content) ? <JumboEmoji list={jumboEmoji(m.content)!} /> : <PlainText text={m.content} />)}
       {m.images.length > 0 && (
         <div className="ch-images">
           {m.images.map((src, i) => (

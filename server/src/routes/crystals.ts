@@ -5,7 +5,7 @@ import { run, tx } from '../db.ts';
 /** 管理员清掉不合适的头衔 */
 const clearTitle = (username: string) => run("UPDATE users SET pro_title = '' WHERE username = $n", { n: username });
 import { buyDecoration, checkinIntentSchema, claimDaily, claimTask, crystalCheckin, CRYSTAL, history, makeupCheckin, tipPost, wallet } from '../crystals.ts';
-import { buyPro, getProConfig, grantPro, proConfigSchema, proMembers, proStatus, proStyleSchema, saveProConfig, setProStyle } from '../pro.ts';
+import { buyPro, getProConfig, grantPro, proConfigSchema, proMembers, proStatus, proStyleSchema, saveProConfig, setProStyle, setProVerified } from '../pro.ts';
 import { get } from '../db.ts';
 import { HttpError } from '../util.ts';
 import { userById } from './users-common.ts';
@@ -74,6 +74,13 @@ export async function crystalRoutes(app: FastifyInstance) {
     return { pro: proStatus(user.id), user: userById(user.id) };
   });
 
+  app.put('/me/pro/verified', async (req) => {
+    const user = me(req);
+    const { on } = parse(z.object({ on: z.boolean() }), req.body);
+    tx(() => setProVerified(user.id, on));
+    return { pro: proStatus(user.id), user: userById(user.id) };
+  });
+
   const adminOnly = (req: Parameters<typeof me>[0]) => {
     const u = me(req);
     if (u.role !== 'admin') throw new HttpError(403, '需要管理员权限');
@@ -94,6 +101,14 @@ export async function crystalRoutes(app: FastifyInstance) {
     if (!u || u.role === 'bot') throw new HttpError(404, '没有这个用户');
     const until = tx(() => grantPro(u.id, body.days));
     return { until, members: proMembers() };
+  });
+  /** 收回 Pro 蓝 V（冒充别人之类）：收回后这个人不能再领；restore 恢复成可以领 */
+  app.post('/admin/pro/revoke-verified', async (req) => {
+    adminOnly(req);
+    const body = parse(z.object({ username: z.string().trim().min(1).max(40), restore: z.boolean().default(false) }), req.body);
+    const r = run('UPDATE users SET pro_verified = $v WHERE username = $n', { v: body.restore ? 0 : -1, n: body.username.replace(/^@/, '') });
+    if (!r.changes) throw new HttpError(404, '没有这个用户');
+    return { ok: true };
   });
   app.post('/admin/pro/clear-title', async (req) => {
     adminOnly(req);

@@ -7,14 +7,15 @@
  * - 开房可以设押注 0 / 5 / 10 / 20 颗，进房时扣，赢家拿走奖池；每天押注最多 100 颗
  * - 开局前退出、房间解散、服务重启：押注原样退回（启动时按 crystal_log 对账）
  * - 打到一半退出：押注不退，座位交给机器人代打；机器人赢了，奖池给还在场、手牌最少的人
- * - 每天前 3 次获胜（和机器人打也算）各奖励 2 颗
+ * - 每天前 5 次获胜有奖励：看机器人难度（简单 2、普通 5、困难 10 颗），两个以上真人开局至少 8 颗
+ * - 赢了还记胜利榜积分（简单 1、普通 2、困难 3、真人局 3），有本周榜和总榜
  */
 import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { markDaily, record, spend, sumToday } from '../crystals.ts';
 import { all, get, now, run, tx } from '../db.ts';
-import { cardName, CrystalCards, GEMS, type CardView, type Gem } from '../games/crystal-cards.ts';
+import { BOT_LEVELS, cardName, CrystalCards, GEMS, type BotLevel, type CardView, type Gem } from '../games/crystal-cards.ts';
 import { dayOf } from '../levels.ts';
 import { HttpError, me, parse } from '../util.ts';
 
@@ -22,8 +23,14 @@ const GAME = 'crystal-cards';
 export const GAME_RULES = {
   stakes: [0, 5, 10, 20] as const,
   stakeDailyCap: 100,
-  winReward: 2,
-  winRewardDaily: 3,
+  /** 旧版 App 显示用（普通难度的奖励） */
+  winReward: 5,
+  /** 胜利奖励：看机器人难度；开局时有两个以上真人按 pvp 算（取两者大的） */
+  winRewards: { easy: 2, normal: 5, hard: 10, pvp: 8 },
+  /** 每天前几次胜利有奖励 */
+  winRewardDaily: 5,
+  /** 胜利榜积分 */
+  points: { easy: 1, normal: 2, hard: 3, pvp: 3 },
   maxSeats: 6,
   turnMs: 25_000,
 };
@@ -49,6 +56,7 @@ interface Result {
   payeeSeat: number | null;
   pot: number;
   reward: number;
+  points: number;
 }
 /** 前端拿来放动画的事件：谁出了什么、谁被罚摸、谁被跳过…… */
 export type GameEventKind = 'start' | 'play' | 'draw' | 'penalty' | 'skip' | 'reverse' | 'pass' | 'yell' | 'catch' | 'timeout' | 'auto' | 'win' | 'leave';
@@ -65,6 +73,10 @@ interface Room {
   hostId: number;
   stake: number;
   solo: boolean;
+  /** 机器人难度（托管的座位总是普通） */
+  level: BotLevel;
+  /** 开局时有几个真人 */
+  humans: number;
   status: 'waiting' | 'playing' | 'finished' | 'cancelled';
   seats: Seat[];
   match: CrystalCards | null;
@@ -150,17 +162,26 @@ function refundStake(seat: Seat, stake: number) {
   seat.stakeRef = null;
 }
 
-function saveRoom(room: Room, extra: { winner?: number | null; pot?: number } = {}) {
+function saveRoom(room: Room, extra: { winner?: number | null; pot?: number; points?: number } = {}) {
   run(
     `UPDATE game_rooms SET status = $s, players = $p, winner_id = COALESCE($w, winner_id), pot = COALESCE($pot, pot),
+       bot_level = $lv, humans = $h, points = COALESCE($pts, points),
        finished_at = CASE WHEN $s IN ('finished', 'cancelled') THEN $t ELSE finished_at END WHERE id = $id`,
     {
       id: room.id, s: room.status, t: now(),
       p: JSON.stringify(room.seats.filter((s) => s.userId).map((s) => s.userId)),
-      w: extra.winner ?? null, pot: extra.pot ?? null,
+      w: extra.winner ?? null, pot: extra.pot ?? null, lv: room.level, h: room.humans, pts: extra.points ?? null,
     },
   );
 }
+
+/** 今天已经拿了几次胜利奖励 */
+const rewardsToday = (uid: number) =>
+  get<{ n: number }>("SELECT COUNT(*) AS n FROM crystal_log WHERE user_id = $u AND kind = 'game_reward' AND day = $d", { u: uid, d: dayOf(now()) })!.n;
+const pvp = (room: Room) => room.humans >= 2;
+export const winRewardOf = (room: Pick<Room, 'level' | 'humans'>) =>
+  room.humans >= 2 ? Math.max(GAME_RULES.winRewards.pvp, GAME_RULES.winRewards[room.level]) : GAME_RULES.winRewards[room.level];
+const pointsOf = (room: Room) => (pvp(room) ? Math.max(GAME_RULES.points.pvp, GAME_RULES.points[room.level]) : GAME_RULES.points[room.level]);
 
 function cancelRoom(room: Room) {
   tx(() => {
@@ -193,6 +214,7 @@ function recoverRooms() {
 function startMatch(room: Room) {
   room.match = new CrystalCards(room.seats.length);
   room.status = 'playing';
+  room.humans = room.seats.filter((s) => s.userId).length;
   room.log = [];
   room.recent = [{ seat: -1, card: room.match.top, seq: room.seq }];
   say(room, `开局！${room.seats[room.match.turn].name} 先出`);
@@ -224,21 +246,19 @@ function finish(room: Room) {
     payee = humans[0]?.i ?? null;
   }
   let reward = 0;
+  const points = active(winner) ? pointsOf(room) : 0;
   tx(() => {
     if (pot > 0 && payee !== null) record(room.seats[payee].userId!, 'game_win', String(room.id), pot);
-    if (active(winner)) {
-      const got = sumToday(winner.userId!, 'game_reward', dayOf(now()));
-      if (got < GAME_RULES.winReward * GAME_RULES.winRewardDaily) {
-        reward = record(winner.userId!, 'game_reward', String(room.id), GAME_RULES.winReward) ?? 0;
-      }
+    if (active(winner) && rewardsToday(winner.userId!) < GAME_RULES.winRewardDaily) {
+      reward = record(winner.userId!, 'game_reward', String(room.id), winRewardOf(room)) ?? 0;
     }
     for (const s of room.seats) s.stakeRef = null;
     // 每日任务「玩完一局晶牌」：打到最后、没中途离开的人都算
     for (const s of room.seats) if (active(s) && !s.bot) markDaily(s.userId!, 'game');
     room.status = 'finished';
-    saveRoom(room, { winner: winner.userId, pot });
+    saveRoom(room, { winner: winner.userId, pot, points });
   });
-  room.result = { winnerSeat: w, payeeSeat: pot > 0 ? payee : null, pot, reward };
+  room.result = { winnerSeat: w, payeeSeat: pot > 0 ? payee : null, pot, reward, points };
   say(room, `${winner.name} 出完了手牌，赢了！`);
   emit(room, { kind: 'win', seat: w });
   for (const s of room.seats) if (s.userId && userRoom.get(s.userId) === room.id) userRoom.delete(s.userId);
@@ -289,14 +309,26 @@ function act(room: Room, seatIndex: number, a: Action) {
   }
   bump(room);
 }
+const LEVEL_NAMES: Record<BotLevel, string> = { easy: '简单', normal: '普通', hard: '困难' };
+/** 这周一 0 点（北京时间） */
+function weekStart(t: number) {
+  const d = new Date(t + 8 * 3600_000);
+  const back = (d.getUTCDay() + 6) % 7;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back) - 8 * 3600_000;
+}
 const gemLabel = (g: Gem) => ({ rose: '蔷薇色', violet: '紫晶色', teal: '青玉色', amber: '琥珀色' })[g];
 
 /** 机器人（和托管的座位）走一步 */
 function botStep(room: Room) {
   const m = room.match!;
   const s = m.turn;
-  const choice = m.botChoice(s);
-  if (choice.type === 'play' && m.handSize(s) === 2 && (room.seats[s].auto && !room.seats[s].bot ? true : randomInt(100) < 85)) {
+  const seat = room.seats[s];
+  const level: BotLevel = seat.bot ? room.level : 'normal';
+  // 困难：机器人联手对付真人（托管的座位也算真人）
+  const foes = level === 'hard' ? new Set(room.seats.flatMap((x, i) => (x.userId ? [i] : []))) : undefined;
+  const choice = m.botChoice(s, level, foes);
+  const yellChance = !seat.bot ? 100 : level === 'easy' ? 50 : level === 'hard' ? 100 : 85;
+  if (choice.type === 'play' && m.handSize(s) === 2 && randomInt(100) < yellChance) {
     m.yell(s);
     say(room, `${room.seats[s].name}：报单！`);
     emit(room, { kind: 'yell', seat: s });
@@ -335,9 +367,14 @@ function tick() {
         const targets = m.catchable();
         const catchers = room.seats.filter((x) => x.bot || x.auto);
         if (!targets.length || !catchers.length) room.catchAt = 0;
-        else if (!room.catchAt) room.catchAt = t + rand(1500, 4000);
+        else if (!room.catchAt) room.catchAt = t + (room.level === 'hard' ? rand(700, 1600) : room.level === 'easy' ? rand(3000, 6000) : rand(1500, 4000));
         else if (t >= room.catchAt) {
           room.catchAt = 0;
+          // 简单难度的机器人一半时候看不见
+          if (room.level === 'easy' && randomInt(100) < 50 && !catchers.some((x) => x.auto && !x.bot)) {
+            room.catchAt = t + 60_000;
+            continue;
+          }
           const target = targets[0];
           const catcher = room.seats.find((x, i) => (x.bot || x.auto) && i !== target);
           const caught = catcher ? m.catch(target) : 0;
@@ -368,6 +405,8 @@ function roomView(room: Room, userId: number) {
     status: room.status,
     stake: room.stake,
     solo: room.solo,
+    level: room.level,
+    winReward: winRewardOf({ level: room.level, humans: room.status === 'waiting' ? room.seats.filter((s) => s.userId).length : room.humans }),
     isHost: room.hostId === userId,
     mySeat: mine,
     seats: room.seats.map((s, i) => ({
@@ -432,10 +471,11 @@ export async function gameRoutes(app: FastifyInstance) {
           id: r.id,
           stake: r.stake,
           host: r.seats.find((s) => s.userId === r.hostId)?.name ?? '',
+          level: r.level,
           seats: r.seats.map((s) => ({ name: s.name, avatar: s.avatar, decoration: s.decoration, bot: s.bot })),
         })),
       today: {
-        rewardLeft: Math.max(0, GAME_RULES.winRewardDaily - Math.floor(sumToday(user.id, 'game_reward', day) / GAME_RULES.winReward)),
+        rewardLeft: Math.max(0, GAME_RULES.winRewardDaily - rewardsToday(user.id)),
         stakeLeft: Math.max(0, GAME_RULES.stakeDailyCap + sumToday(user.id, 'game_stake', day) + sumToday(user.id, 'game_refund', day)),
       },
       stats,
@@ -446,7 +486,11 @@ export async function gameRoutes(app: FastifyInstance) {
   app.post('/games/rooms', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
     const user = me(req);
     const body = parse(
-      z.object({ stake: z.number().int().refine((n) => (GAME_RULES.stakes as readonly number[]).includes(n), '押注只能是 0、5、10、20'), solo: z.boolean().default(false) }),
+      z.object({
+        stake: z.number().int().refine((n) => (GAME_RULES.stakes as readonly number[]).includes(n), '押注只能是 0、5、10、20'),
+        solo: z.boolean().default(false),
+        level: z.enum(BOT_LEVELS).default('normal'),
+      }),
       req.body,
     );
     const busy = userRoom.get(user.id);
@@ -459,7 +503,7 @@ export async function gameRoutes(app: FastifyInstance) {
         { g: GAME, h: user.id, s: body.stake, t: now() },
       ).lastId);
       const r: Room = {
-        id, hostId: user.id, stake: body.stake, solo: body.solo, status: 'waiting', seats: [seat], match: null,
+        id, hostId: user.id, stake: body.stake, solo: body.solo, level: body.level, humans: 0, status: 'waiting', seats: [seat], match: null,
         version: 1, deadline: 0, botAt: 0, catchAt: 0, log: [], events: [], seq: 0, recent: [], last: null, result: null, next: null, touchedAt: now(), joins: new Map(),
       };
       payStake(r, seat);
@@ -553,6 +597,57 @@ export async function gameRoutes(app: FastifyInstance) {
     return roomView(room, user.id);
   });
 
+  /** 房主改机器人难度（开局前） */
+  app.post('/games/rooms/:id/level', async (req) => {
+    const user = me(req);
+    const room = roomOr404(idOf(req));
+    const { level } = parse(z.object({ level: z.enum(BOT_LEVELS) }), req.body);
+    if (room.hostId !== user.id) throw new HttpError(403, '只有房主可以改难度');
+    if (room.status !== 'waiting') throw new HttpError(400, '已经开局了');
+    room.level = level;
+    say(room, `机器人难度改成了${LEVEL_NAMES[level]}`);
+    bump(room);
+    return roomView(room, user.id);
+  });
+
+  /** 胜利榜：本周（周一 0 点起，北京时间）或总榜，按积分排 */
+  app.get('/games/leaderboard', async (req, reply) => {
+    const user = me(req);
+    const { range } = parse(z.object({ range: z.enum(['week', 'all']).default('week') }), req.query);
+    reply.header('Cache-Control', 'private, max-age=30');
+    const since = range === 'week' ? weekStart(now()) : 0;
+    const rows = all<{ uid: number; pts: number; wins: number; hard: number; pvp: number }>(
+      `SELECT winner_id AS uid, SUM(points) AS pts, COUNT(*) AS wins,
+         SUM(bot_level = 'hard' AND humans < 2) AS hard, SUM(humans >= 2) AS pvp, MAX(finished_at) AS last
+       FROM game_rooms WHERE status = 'finished' AND points > 0 AND winner_id IS NOT NULL AND finished_at >= $since
+       GROUP BY winner_id ORDER BY pts DESC, wins DESC, last ASC`,
+      { since },
+    );
+    const top = rows.slice(0, 30);
+    const users = new Map(
+      all<{ id: number; username: string; display_name: string; avatar: string | null; avatar_decoration: string; role: string }>(
+        'SELECT id, username, display_name, avatar, avatar_decoration, role FROM users WHERE id IN (SELECT value FROM json_each($ids))',
+        { ids: JSON.stringify(top.map((r) => r.uid)) },
+      ).map((u) => [u.id, u]),
+    );
+    const item = (r: (typeof rows)[number], rank: number) => {
+      const u = users.get(r.uid) ?? get<{ id: number; username: string; display_name: string; avatar: string | null; avatar_decoration: string }>(
+        'SELECT id, username, display_name, avatar, avatar_decoration FROM users WHERE id = $id', { id: r.uid },
+      );
+      return u
+        ? { rank, points: r.pts, wins: r.wins, hard: r.hard, pvp: r.pvp, user: { id: u.id, username: u.username, displayName: u.display_name, avatar: u.avatar, avatarDecoration: u.avatar_decoration } }
+        : null;
+    };
+    const mineAt = rows.findIndex((r) => r.uid === user.id);
+    return {
+      range,
+      since,
+      items: top.map((r, i) => item(r, i + 1)).filter((x) => x),
+      me: mineAt >= 0 ? item(rows[mineAt], mineAt + 1) : null,
+      points: GAME_RULES.points,
+    };
+  });
+
   app.post('/games/rooms/:id/start', async (req) => {
     const user = me(req);
     const room = roomOr404(idOf(req));
@@ -579,7 +674,7 @@ export async function gameRoutes(app: FastifyInstance) {
         { g: GAME, h: user.id, s: old.stake, t: now() },
       ).lastId);
       const r: Room = {
-        id, hostId: user.id, stake: old.stake, solo: old.solo, status: 'waiting', seats: [seat], match: null,
+        id, hostId: user.id, stake: old.stake, solo: old.solo, level: old.level, humans: 0, status: 'waiting', seats: [seat], match: null,
         version: 1, deadline: 0, botAt: 0, catchAt: 0, log: [], events: [], seq: 0, recent: [], last: null, result: null, next: null, touchedAt: now(), joins: new Map(),
       };
       payStake(r, seat);

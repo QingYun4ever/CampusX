@@ -1,0 +1,107 @@
+/* 聊天里的大号动态表情 */
+.jumbo-emoji {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 2px;
+  line-height: 1;
+}
+.anim-emoji {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--s);
+  height: var(--s);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.anim-emoji-canvas {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.anim-emoji.ready .anim-emoji-canvas {
+  opacity: 1;
+}
+.anim-emoji-canvas svg {
+  display: block;
+}
+.anim-emoji-glyph {
+  font-size: calc(var(--s) * 0.78);
+  line-height: 1;
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+}
+.anim-emoji.glyph .anim-emoji-glyph {
+  display: inline-block;
+  animation: anim-emoji-pop 0.9s var(--spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+.anim-emoji.glyph.again .anim-emoji-glyph {
+  animation: anim-emoji-jump 0.7s cubic-bezier(0.3, 0.7, 0.4, 1) both;
+}
+@keyframes anim-emoji-pop {
+  0% {
+    transform: scale(0.3) rotate(-12deg);
+    opacity: 0;
+  }
+  45% {
+    transform: scale(1.12) rotate(6deg);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(0.96) rotate(-3deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes anim-emoji-jump {
+  0%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translateY(-18%) scale(1.08, 0.94);
+  }
+  55% {
+    transform: translateY(0) scale(0.92, 1.08);
+  }
+  75% {
+    transform: translateY(-5%) rotate(4deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .anim-emoji.glyph .anim-emoji-glyph {
+    animation: none;
+  }
+}
+
+/* 私信、群聊：大表情不要气泡底色 */
+.dm-bubble.jumbo,
+.dm-bubble.jumbo.mine,
+.dm-bubble.jumbo.theirs {
+  background: none;
+  padding: 2px 0;
+  color: var(--text);
+}
+.dm-bubble.jumbo .dm-meta,
+.dm-bubble.jumbo.mine .dm-meta {
+  float: none;
+  display: flex;
+  justify-content: flex-end;
+  width: fit-content;
+  margin: 0 0 0 auto;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--text-2);
+}
+.dm-bubble.jumbo.theirs .dm-meta {
+  margin: 0;
+}
+/* 文字频道：直接放在消息里 */
+.ch-body .jumbo-emoji {
+  margin: 2px 0;
+}

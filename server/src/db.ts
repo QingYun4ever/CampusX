@@ -1065,3 +1065,15 @@ CREATE TABLE IF NOT EXISTS board_channel_message_images (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_board_channel_message_images_url ON board_channel_message_images(url);
 `);
+// Pro 蓝 V：1 领了（Pro 期间显示），0 没领，-1 被管理员收回、不能再领
+addColumn('users', 'pro_verified', 'INTEGER NOT NULL DEFAULT 0');
+// 晶牌：机器人难度、开局时几个真人、赢家拿到的胜利榜积分
+addColumn('game_rooms', 'bot_level', "TEXT NOT NULL DEFAULT 'normal'");
+addColumn('game_rooms', 'humans', 'INTEGER NOT NULL DEFAULT 0');
+if (addColumn('game_rooms', 'points', 'INTEGER NOT NULL DEFAULT 0')) {
+  // 以前打完的局：和真人打算 3 分，和机器人打（当时只有普通难度）算 2 分
+  db.exec(`UPDATE game_rooms SET humans = json_array_length(players),
+    points = CASE WHEN json_array_length(players) >= 2 THEN 3 ELSE 2 END
+    WHERE status = 'finished' AND winner_id IS NOT NULL`);
+}
+db.exec("CREATE INDEX IF NOT EXISTS idx_game_rooms_winner ON game_rooms(finished_at, winner_id) WHERE status = 'finished' AND points > 0");

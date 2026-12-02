@@ -19,11 +19,11 @@ import { inviteRewardAfterCheckin } from './invites.ts';
 import { isPro, PRO_PERKS, proUntilOf } from './pro.ts';
 
 export const CRYSTAL = {
-  checkinBase: 5,
-  /** 每连续签到 7 天多 1 颗，最多多 3 颗（签到最多 +8） */
-  checkinStreakMax: 3,
-  liked: 1,
-  likedDailyCap: 20,
+  checkinBase: 8,
+  /** 每连续签到 7 天多 1 颗，最多多 5 颗（签到最多 +13） */
+  checkinStreakMax: 5,
+  liked: 2,
+  likedDailyCap: 40,
   /** 注册不满这么多天的账号：赞别人不给对方加，也不能打赏 */
   newAccountDays: 3,
   tipAmounts: [1, 5, 10, 20, 50] as const,
@@ -132,7 +132,7 @@ export function crystalCheckin(userId: number, skipMakeup = false, t = now()) {
 
 export const likedCapOf = (userId: number, t = now()) => (isPro(userId, t) ? PRO_PERKS.likedDailyCap : CRYSTAL.likedDailyCap);
 
-/** 被赞或被回应：同一个人每天只给你算一次，每天最多 20 颗；新账号和 AI 的赞不算 */
+/** 被赞或被回应：同一个人每天只给你算一次，每次 2 颗，每天最多 40 颗；新账号和 AI 的赞不算 */
 export function crystalForLike(post: { id: number; author_id: number }, likerId: number) {
   if (post.author_id === likerId) return;
   const [author, liker] = [post.author_id, likerId].map((id) =>
@@ -162,15 +162,15 @@ export function revokeCrystalsForPost(postId: number) {
 type Task = { id: string; title: string; reward: number; done: (userId: number) => boolean };
 
 export const TASKS: Task[] = [
-  { id: 'avatar', title: '换一个头像', reward: 10, done: (u) => !!get("SELECT 1 FROM users WHERE id = $u AND avatar IS NOT NULL AND avatar <> ''", { u }) },
-  { id: 'bio', title: '写一句个人简介', reward: 10, done: (u) => !!get("SELECT 1 FROM users WHERE id = $u AND bio <> ''", { u }) },
+  { id: 'avatar', title: '换一个头像', reward: 15, done: (u) => !!get("SELECT 1 FROM users WHERE id = $u AND avatar IS NOT NULL AND avatar <> ''", { u }) },
+  { id: 'bio', title: '写一句个人简介', reward: 15, done: (u) => !!get("SELECT 1 FROM users WHERE id = $u AND bio <> ''", { u }) },
   {
-    id: 'post', title: '发第一条帖子', reward: 20,
+    id: 'post', title: '发第一条帖子', reward: 30,
     done: (u) => !!get("SELECT 1 FROM posts WHERE author_id = $u AND parent_id IS NULL AND repost_of IS NULL AND deleted = 0 AND status = 'ok'", { u }),
   },
-  { id: 'board', title: '加入一个吧', reward: 10, done: (u) => !!get('SELECT 1 FROM board_members WHERE user_id = $u', { u }) },
-  { id: 'follow', title: '关注 3 个人', reward: 10, done: (u) => get<{ n: number }>('SELECT COUNT(*) AS n FROM follows WHERE follower_id = $u', { u })!.n >= 3 },
-  { id: 'checkin', title: '签到一次', reward: 10, done: (u) => !!get("SELECT 1 FROM crystal_log WHERE user_id = $u AND kind = 'checkin'", { u }) },
+  { id: 'board', title: '加入一个吧', reward: 15, done: (u) => !!get('SELECT 1 FROM board_members WHERE user_id = $u', { u }) },
+  { id: 'follow', title: '关注 3 个人', reward: 15, done: (u) => get<{ n: number }>('SELECT COUNT(*) AS n FROM follows WHERE follower_id = $u', { u })!.n >= 3 },
+  { id: 'checkin', title: '签到一次', reward: 15, done: (u) => !!get("SELECT 1 FROM crystal_log WHERE user_id = $u AND kind = 'checkin'", { u }) },
 ];
 
 export function taskList(userId: number) {
@@ -196,16 +196,16 @@ export const dayStart = (t = now()) => Date.parse(`${dayOf(t)}T00:00:00+08:00`);
 type Daily = { id: string; title: string; reward: number; done: (userId: number, since: number, day: string) => boolean };
 export const DAILY: Daily[] = [
   {
-    id: 'post', title: '发一条帖子或回复', reward: 3,
+    id: 'post', title: '发一条帖子或回复', reward: 6,
     done: (u, since) => !!get("SELECT 1 FROM posts WHERE author_id = $u AND created_at >= $s AND deleted = 0 AND status = 'ok' AND repost_of IS NULL", { u, s: since }),
   },
   {
-    id: 'like', title: '给别人点 3 个赞', reward: 2,
+    id: 'like', title: '给别人点 3 个赞', reward: 4,
     done: (u, since) => get<{ n: number }>(
       'SELECT COUNT(*) AS n FROM likes l JOIN posts p ON p.id = l.post_id WHERE l.user_id = $u AND l.created_at >= $s AND p.author_id <> $u', { u, s: since },
     )!.n >= 3,
   },
-  { id: 'game', title: '玩完一局晶牌', reward: 3, done: (u, _s, day) => !!get("SELECT 1 FROM daily_marks WHERE user_id = $u AND day = $d AND kind = 'game'", { u, d: day }) },
+  { id: 'game', title: '玩完一局晶牌', reward: 6, done: (u, _s, day) => !!get("SELECT 1 FROM daily_marks WHERE user_id = $u AND day = $d AND kind = 'game'", { u, d: day }) },
 ];
 
 export function markDaily(userId: number, kind: string, t = now()) {

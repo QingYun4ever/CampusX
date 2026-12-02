@@ -2,7 +2,7 @@ import { get, type Row } from '../db.ts';
 import { proFields } from '../pro.ts';
 
 export const USER_COLS = `u.id, u.username, u.display_name, u.bio, u.avatar, u.avatar_decoration, u.banner, u.class_name, u.grad_year, u.role, u.verified, u.verified_note, u.created_at,
-  u.pro_until, u.name_color, u.name_font, u.pro_title, u.bot_owner_id`;
+  u.pro_until, u.name_color, u.name_font, u.pro_title, u.pro_verified, u.bot_owner_id`;
 
 export function userPublic(r: Row) {
   return {

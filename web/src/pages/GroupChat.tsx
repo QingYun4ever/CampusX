@@ -10,6 +10,7 @@ import { EmojiPicker } from '../components/EmojiPicker';
 import { ImageCropper } from '../components/ImageCropper';
 import { ReportDialog } from '../components/Safety';
 import { PlainText } from '../components/PostCard';
+import { JumboEmoji, jumboEmoji } from '../components/AnimatedEmoji';
 import { Avatar, Empty, Field, Modal, Spinner, Tabs, toast, Verified } from '../components/ui';
 import { api, thumb, uploadImage, type GroupInfo, type GroupMember, type GroupMessage, type GroupMessagesPage, type GroupPreview, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
@@ -883,10 +884,11 @@ export function GroupChatView({ groupId }: { groupId: number }) {
                 const mine = !theirs;
                 const first = k === 0;
                 const last = k === run.length - 1;
+                const jumbo = !m.deleted && !m.blocked && !(m.localImages ?? m.images).length ? jumboEmoji(m.content) : null;
                 return (
                   <div
                     key={m.id}
-                    className={`dm-bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''}`}
+                    className={`dm-bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''} ${jumbo ? 'jumbo' : ''}`}
                     onContextMenu={(e) => openCtx(e, m)}
                   >
                     {theirs && first && sender && (
@@ -918,7 +920,7 @@ export function GroupChatView({ groupId }: { groupId: number }) {
                             ))}
                           </div>
                         )}
-                        {m.content && <PlainText text={m.content} />}
+                        {jumbo ? <JumboEmoji list={jumbo} /> : m.content && <PlainText text={m.content} />}
                       </>
                     )}
                     <span className="dm-meta">

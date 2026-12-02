@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CalendarCheck, Check, Heart, Palette, Sparkles, Undo2 } from 'lucide-react';
+import { BadgeCheck, Bot, CalendarCheck, Check, Heart, Palette, Sparkles, Undo2 } from 'lucide-react';
 import { CrystalAmount } from '../components/Crystal';
 import { NameText, ProBadge } from '../components/ProName';
-import { Avatar, Empty, Field, Spinner, toast, TopBar } from '../components/ui';
+import { Avatar, Empty, Field, Spinner, Switch, toast, TopBar, Verified } from '../components/ui';
 import { api, ApiError, type AvatarDecoration, type ProStatus, type User, type Wallet } from '../lib/api';
 import { useAuth, useMe } from '../lib/auth';
 import { useSetWallet, useWallet } from '../lib/crystals';
@@ -50,10 +50,11 @@ export function ProPage() {
   };
 
   const perks = [
+    { icon: BadgeCheck, title: '蓝 V 认证', text: '名字后面的蓝色对勾，自己一键领取' },
     { icon: Palette, title: 'Pro 标识、名字颜色和字体、自定义头衔', text: '发帖、回复、主页上都看得到，所有人看到的都一样' },
     { icon: Sparkles, title: '3 个专属头像框', text: '紫晶簇、鎏金枝、星河，只有 Pro 能戴' },
     { icon: CalendarCheck, title: `签到收益 ×${p.perks.checkinMultiplier}`, text: '和活动的签到翻倍叠加' },
-    { icon: Heart, title: `被赞每天最多 ${p.perks.likedDailyCap} 颗`, text: '普通账号是 20 颗' },
+    { icon: Heart, title: `被赞每天最多 ${p.perks.likedDailyCap} 颗`, text: '普通账号是 40 颗' },
     { icon: Undo2, title: `每 ${p.perks.freeMakeupDays} 天一次免费补签`, text: '断签一天，保住连签天数' },
     { icon: Bot, title: `${p.perks.chatBots} 个聊天机器人 + ${p.perks.devBots} 个开发者机器人`, text: '聊天机器人每天能回的话更多；普通账号 1 个聊天机器人' },
   ];
@@ -95,12 +96,67 @@ export function ProPage() {
           ))}
         </section>
 
+        {p.verify && <ProVerify p={p} />}
         <ProStyleEditor p={p} />
         <ProFrames active={p.active} />
 
         <p className="muted small pro-note">紫水晶只能在校墙里通过签到、被赞、任务和活动获得，不能用钱买，也不能换成钱。</p>
       </div>
     </>
+  );
+}
+
+/** 蓝 V：Pro 期间显示；管理员给过认证的人不用领 */
+function ProVerify({ p }: { p: ProStatus }) {
+  const me = useMe();
+  const { setUser } = useAuth();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const v = p.verify!;
+  const toggle = async (on: boolean) => {
+    setBusy(true);
+    try {
+      const r = await api<{ pro: ProStatus; user: User }>('/me/pro/verified', { method: 'PUT', body: { on } });
+      qc.setQueryData(['pro'], r.pro);
+      setUser({ ...me, ...r.user });
+      void qc.invalidateQueries();
+      toast(on ? '已领取蓝 V' : '已取消蓝 V');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const note = v.admin
+    ? `你已经有管理员给的认证${me.verifiedNote ? `「${me.verifiedNote}」` : ''}，不用再领。`
+    : v.revoked
+      ? '你的蓝 V 被管理员收回了，不能再领。有疑问可以联系管理员。'
+      : !p.active
+        ? '开通 Pro 后可以领取。'
+        : !me.avatar
+          ? '先在资料里设置一个头像，再来领取。'
+          : `要求：有头像、注册满 ${v.minDays} 天。冒充别人会被收回。`;
+  return (
+    <section className={`pro-section ${p.active ? '' : 'locked'}`}>
+      <h2>蓝 V 认证</h2>
+      <div className="setting-row">
+        <span className="pro-verify-preview">
+          <Avatar src={me.avatar} name={me.displayName} size={40} decoration={me.avatarDecoration} />
+          <span>
+            <span className="pro-verify-name">
+              <NameText user={{ ...me, pro: p.active }} />
+              <span className={v.admin || v.claimed ? '' : 'pro-verify-off'}>
+                <Verified user={{ verified: true, verifiedNote: v.admin ? me.verifiedNote || '已认证' : '校墙 Pro 认证' }} size={17} />
+              </span>
+            </span>
+            <span className="muted small">{note}</span>
+          </span>
+        </span>
+        {!v.admin && (
+          <Switch on={v.claimed} onChange={toggle} label="蓝 V 认证" disabled={busy || v.revoked || (!v.claimed && (!p.active || !me.avatar))} />
+        )}
+      </div>
+    </section>
   );
 }
 

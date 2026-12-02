@@ -104,9 +104,11 @@ export function HelpPage() {
           <p>紫水晶是全站通用的点数，和每个吧的经验分开算：经验只涨不花，紫水晶可以花。在头像菜单里点「紫水晶」能看到余额、新手任务和明细。</p>
           <h3>怎么获得</h3>
           <div className="help-table" role="table" aria-label="紫水晶来源">
-            <div role="row"><span role="cell">每日签到</span><b role="cell">+5</b><small role="cell">每天一次，在紫水晶页面或任意一个吧签到都算。连签每满 7 天多 1 颗，最多 +8</small></div>
-            <div role="row"><span role="cell">被点赞或回应</span><b role="cell">+1</b><small role="cell">同一个人一天只算一次，每天最多 20 颗。注册不满 3 天的账号点的赞不算</small></div>
-            <div role="row"><span role="cell">新手任务</span><b role="cell">+10~20</b><small role="cell">换头像、写简介、发第一条帖子等，每项领一次</small></div>
+            <div role="row"><span role="cell">每日签到</span><b role="cell">+8</b><small role="cell">每天一次，在紫水晶页面或任意一个吧签到都算。连签每满 7 天多 1 颗，最多 +13</small></div>
+            <div role="row"><span role="cell">被点赞或回应</span><b role="cell">+2</b><small role="cell">同一个人一天只算一次，每天最多 40 颗。注册不满 3 天的账号点的赞不算</small></div>
+            <div role="row"><span role="cell">新手任务</span><b role="cell">+15~30</b><small role="cell">换头像、写简介、发第一条帖子等，每项领一次</small></div>
+            <div role="row"><span role="cell">每日任务</span><b role="cell">+4~6</b><small role="cell">发帖或回复、给别人点 3 个赞、玩完一局晶牌，每项每天领一次</small></div>
+            <div role="row"><span role="cell">晶牌获胜</span><b role="cell">+2~10</b><small role="cell">每天前 5 次胜利有奖励：机器人简单 2、普通 5、困难 10 颗，和同学打至少 8 颗</small></div>
             <div role="row"><span role="cell">收到打赏</span><b role="cell">不定</b><small role="cell">别人觉得你的帖子好，可以送你紫水晶</small></div>
             <div role="row"><span role="cell">参加活动</span><b role="cell">看活动</b><small role="cell">活动期间带指定话题发一条帖子，管理员审核通过后发放，每个活动每人一次；有的活动签到还翻倍</small></div>
           </div>
@@ -144,6 +146,7 @@ export function HelpPage() {
             <li>服务器会把表情压缩成边长不超过 160 像素的小图，动图保留动画。每人最多存 60 个；动图最多 150 帧，压缩后不能超过 600 KB。</li>
             <li>表情和帖子图片一样用随机链接访问，并且同样适用社区规则。从「我的」里删掉表情，不会影响已经发出去的帖子和私信。</li>
             <li>看到别人发的表情喜欢，长按它（电脑上右键）就能加到自己的表情里。</li>
+            <li>私信、群聊和文字频道里，一条消息只发 1～3 个 emoji 时会放大显示，常用的两百多个还会动起来，点一下再播一遍。动画来自 Google 的 Noto Emoji Animation（CC BY 4.0 协议）。</li>
           </ul>
         </section>
 

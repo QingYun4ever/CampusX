@@ -142,3 +142,27 @@
   margin-top: 28px;
   text-align: center;
 }
+
+/* 蓝 V */
+.pro-verify-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.pro-verify-preview > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.pro-verify-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+}
+.pro-verify-off {
+  display: inline-flex;
+  opacity: 0.3;
+  filter: grayscale(1);
+}

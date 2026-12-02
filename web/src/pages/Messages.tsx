@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { PlainText } from '../components/PostCard';
+import { JumboEmoji, jumboEmoji } from '../components/AnimatedEmoji';
 import { useBlockToggle } from '../components/Safety';
 import { emojiText } from '../lib/customEmoji';
 import { Avatar, Empty, Modal, Spinner, toast, Verified } from '../components/ui';
@@ -665,10 +666,11 @@ function ChatView({ username }: { username: string }) {
                 const last = !near(next) || (!!next && dayKey(next.createdAt) !== dayKey(m.createdAt));
                 const mine = m.senderId === me.id;
                 const images = m.localImages ?? m.images;
+                const jumbo = !m.deleted && !images?.length ? jumboEmoji(m.content) : null;
                 return (
                   <div
                     key={m.id}
-                    className={`dm-bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''}`}
+                    className={`dm-bubble ${mine ? 'mine' : 'theirs'} ${first ? 'first' : ''} ${last ? 'last' : ''} ${m.deleted ? 'deleted' : ''} ${m.pending ? 'pending' : ''} ${jumbo ? 'jumbo' : ''}`}
                     onContextMenu={(e) => openCtx(e, m)}
                   >
                     {m.deleted ? (
@@ -684,7 +686,7 @@ function ChatView({ username }: { username: string }) {
                             ))}
                           </div>
                         )}
-                        {m.content && <PlainText text={m.content} />}
+                        {jumbo ? <JumboEmoji list={jumbo} /> : m.content && <PlainText text={m.content} />}
                         {!mine && !!m.markup?.inline?.length && (
                           <div className="dm-inline-kb">
                             {m.markup.inline.map((row, ri) => (

@@ -4,7 +4,7 @@ import { revokeCrystalsForPost } from './crystals.ts';
 import { eventRewardForPost } from './events.ts';
 import { HttpError } from './util.ts';
 import { videoDTO, type VideoDTO } from './videos.ts';
-import { proFields } from './pro.ts';
+import { proFields, proVerifiedOf } from './pro.ts';
 
 /** 表情回应（Telegram 式）：每人每帖一个，换一个会替换掉之前的。前端的列表要和这里一致 */
 export const REACTIONS = [
@@ -83,7 +83,7 @@ SELECT p.id, p.author_id, p.board_id, p.parent_id, p.root_id, p.repost_of, p.con
   p.video, pv.width AS video_w, pv.height AS video_h, pv.duration_ms AS video_ms,
   p.like_count, p.reply_count, p.repost_count, p.view_count, p.tip_total, p.deleted, p.created_at, p.last_activity_at,
   u.username, u.display_name, u.avatar, u.avatar_decoration, u.role, u.class_name, u.verified, u.verified_note,
-  u.pro_until, u.name_color, u.name_font, u.pro_title, (u.bot_owner_id IS NOT NULL) AS app_bot,
+  u.pro_until, u.name_color, u.name_font, u.pro_title, u.pro_verified, (u.bot_owner_id IS NOT NULL) AS app_bot,
   b.slug AS board_slug, b.name AS board_name, b.icon AS board_icon, b.level_titles AS board_level_titles,
   p.channel_id, pch.name AS channel_name, pch.private AS channel_private, p.home,
   be.exp AS author_exp,
@@ -281,7 +281,7 @@ export function hydrate(rows: Row[], me: number): PostDTO[] {
     for (const r of all(
       `SELECT s.id, s.content, s.images, s.created_at, s.author_id,
          s.video, sv.width AS video_w, sv.height AS video_h, sv.duration_ms AS video_ms,
-         u.username, u.display_name, u.avatar, u.avatar_decoration, u.role, u.verified, u.verified_note,
+         u.username, u.display_name, u.avatar, u.avatar_decoration, u.role, u.verified, u.verified_note, u.pro_until, u.pro_verified,
          EXISTS(SELECT 1 FROM blocks bq WHERE bq.blocker_id = $me AND bq.blocked_id = s.author_id) AS blocked
        FROM posts s JOIN users u ON u.id = s.author_id
        LEFT JOIN videos sv ON sv.id = s.video AND sv.status = 'ready'
@@ -302,8 +302,7 @@ export function hydrate(rows: Row[], me: number): PostDTO[] {
           avatar: r.avatar ?? null,
           avatarDecoration: r.avatar_decoration,
           role: r.role,
-          verified: !!r.verified,
-          verifiedNote: r.verified_note ?? '',
+          ...proVerifiedOf(r),
         },
       });
     }

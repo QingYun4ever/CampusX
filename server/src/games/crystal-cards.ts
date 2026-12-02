@@ -45,6 +45,8 @@ function shuffled<T>(list: T[]) {
 }
 
 export type MoveError = string;
+export const BOT_LEVELS = ['easy', 'normal', 'hard'] as const;
+export type BotLevel = (typeof BOT_LEVELS)[number];
 
 /** 一局牌。座位用下标 0..n-1；引擎里的玩家名就是座位号字符串 */
 export class CrystalCards {
@@ -55,6 +57,8 @@ export class CrystalCards {
   /** 当前玩家这回合摸到的那张（摸过之后只能出这张或跳过） */
   private drawnCard: Card | null = null;
   private yelled = new Set<number>();
+  /** 记牌：谁在哪个颜色上摸过牌（多半没有这个颜色），值是之后还能信几次摸牌 */
+  private lacks = new Map<number, Map<Color, number>>();
   winner: number | null = null;
 
   constructor(seats: number) {
@@ -151,6 +155,7 @@ export class CrystalCards {
       card.color = colorOf[gem];
     }
     const prev = this.game.discardedCard;
+    if (!card.isWildCard()) this.lacks.get(seat)?.delete(card.color);
     const victim = card.value === Value.DRAW_TWO || card.value === Value.WILD_DRAW_FOUR
       ? this.game.nextPlayer
       : null;
@@ -174,6 +179,7 @@ export class CrystalCards {
     if (this.drawnCard) throw new Error('这回合已经摸过了');
     const p = this.player(seat);
     const before = p.hand.length;
+    this.noteDraw(seat, this.game.discardedCard.color);
     this.game.draw(p, 1, { silent: true });
     const card = p.hand[p.hand.length - 1];
     if (p.hand.length !== before) this.yelled.delete(seat);
@@ -217,20 +223,83 @@ export class CrystalCards {
     return p.hand.length - before;
   }
 
-  /** 机器人：先出能接的功能牌和大点数，留着变色牌；接不上就摸，摸到能出就出。返回要做的动作 */
-  botChoice(seat: number): { type: 'play'; index: number; gem?: Gem } | { type: 'draw' } | { type: 'pass' } {
+  /** 摸牌是大家都看得到的：记下他在这个颜色上接不上；以前记的每摸一张少信一点 */
+  private noteDraw(seat: number, color: Color) {
+    const m = this.lacks.get(seat) ?? new Map<Color, number>();
+    for (const [c, n] of m) if (n <= 1) m.delete(c); else m.set(c, n - 1);
+    m.set(color, 3);
+    this.lacks.set(seat, m);
+  }
+  private lacksColor(seat: number, color: Color) {
+    return this.lacks.get(seat)?.has(color) ?? false;
+  }
+
+  /** 下家（按现在的出牌方向） */
+  get nextSeat() {
+    return Number(this.game.nextPlayer.name);
+  }
+
+  /**
+   * 机器人。
+   * - easy：随便出一张能接的，有时候明明能出也去摸牌，变色随便选
+   * - normal：先出功能牌和大点数，留着变色牌，变成手里最多的颜色
+   * - hard：记牌（谁在哪个颜色上摸过牌），出牌、变色专挑下家接不上的颜色；
+   *   下家快出完了用 +4 / +2 / 跳过 压他；把颜色往自己多的方向带，变色牌留到最后。
+   *   foes（真人座位）给了的话机器人联手：下家是机器人队友就不压，功能牌留给真人
+   */
+  botChoice(seat: number, level: BotLevel = 'normal', foes?: ReadonlySet<number>): { type: 'play'; index: number; gem?: Gem } | { type: 'draw' } | { type: 'pass' } {
     const hand = this.player(seat).hand;
     const ok = this.playable(seat);
     const count = new Map<Gem, number>();
     for (const c of hand) if (!c.isWildCard()) count.set(gemOf[c.color], (count.get(gemOf[c.color]) ?? 0) + 1);
+    const colorCount = (c: Card) => (c.isWildCard() ? 0 : (count.get(gemOf[c.color]) ?? 0));
     const best = ([...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? GEMS[randomInt(4)]) as Gem;
-    const score = (c: Card) => (c.value === Value.WILD_DRAW_FOUR ? -2 : c.value === Value.WILD ? -1 : c.value >= Value.DRAW_TWO ? 20 : c.value);
-    const options = hand.map((c, i) => ({ c, i })).filter(({ i }) => ok[i]).sort((a, b) => score(b.c) - score(a.c));
-    if (options.length) {
-      const { c, i } = options[0];
-      return c.isWildCard() ? { type: 'play', index: i, gem: best } : { type: 'play', index: i };
+    const options = hand.map((c, i) => ({ c, i })).filter(({ i }) => ok[i]);
+    if (!options.length) return this.drawnCard ? { type: 'pass' } : { type: 'draw' };
+
+    if (level === 'easy') {
+      // 三成的时候假装没看见能出的牌（摸过牌了就不再犹豫，免得一直摸）
+      if (!this.drawnCard && randomInt(100) < 30) return { type: 'draw' };
+      if (this.drawnCard && randomInt(100) < 30) return { type: 'pass' };
+      const { c, i } = options[randomInt(options.length)];
+      return c.isWildCard() ? { type: 'play', index: i, gem: GEMS[randomInt(4)] } : { type: 'play', index: i };
     }
-    return this.drawnCard ? { type: 'pass' } : { type: 'draw' };
+
+    let score: (c: Card) => number;
+    if (level === 'hard') {
+      const next = this.nextSeat;
+      // 联手：foes 是真人座位。下家是机器人队友时不压他，留着功能牌等真人
+      const friend = !!foes && !foes.has(next) && !foes.has(seat);
+      const danger = !friend && this.handSize(next) <= 2;
+      const top = this.game.discardedCard;
+      score = (c) => {
+        const v = c.value;
+        // 记牌：下家接不上的颜色加分（队友就反过来，给他留能接的）
+        const trap = !c.isWildCard() && this.lacksColor(next, c.color) ? (friend ? -12 : 12) : 0;
+        if (v === Value.WILD_DRAW_FOUR) return danger ? 100 : hand.length <= 2 ? 15 : -2;
+        if (v === Value.WILD) return hand.length <= 2 ? 16 : -1;
+        // 功能牌：两个人时跳过、反转都是多出一手；下家快出完了优先压他
+        const action = v === Value.DRAW_TWO ? 3 : v === Value.SKIP ? 2 : v === Value.REVERSE ? (this.seats === 2 ? 2 : 1) : 0;
+        if (action && friend) return hand.length <= 2 ? 30 : 2;
+        if (action) return (danger ? 80 : 40) + action * 5 + colorCount(c) + trap;
+        // 数字牌：先出手里多的颜色；换颜色时尽量换到自己多的颜色
+        const shift = c.color === top.color ? 0 : colorCount(c) - (count.get(gemOf[top.color]) ?? 0);
+        return 20 + colorCount(c) * 2 + shift * 2 + v * 0.3 + trap;
+      };
+    } else {
+      score = (c) => (c.value === Value.WILD_DRAW_FOUR ? -2 : c.value === Value.WILD ? -1 : c.value >= Value.DRAW_TWO ? 20 : c.value);
+    }
+    const { c, i } = options.sort((a, b) => score(b.c) - score(a.c))[0];
+    if (!c.isWildCard()) return { type: 'play', index: i };
+    // 变色选颜色：手里最多的颜色；困难难度在手里有的颜色里优先选下家接不上的
+    if (level === 'hard') {
+      const next = this.nextSeat;
+      const pick = [...count.entries()]
+        .map(([g, n]) => ({ g, n: n + (this.lacksColor(next, colorOf[g]) ? 3 : 0) }))
+        .sort((a, b) => b.n - a.n)[0]?.g;
+      if (pick) return { type: 'play', index: i, gem: pick };
+    }
+    return { type: 'play', index: i, gem: best };
   }
 
   /** 结算用：每个座位手里剩的牌 */

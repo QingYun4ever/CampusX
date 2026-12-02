@@ -192,6 +192,8 @@ if (hasWeb) {
   await app.register(fastifyStatic, {
     root: config.webDist,
     prefix: '/',
+    // 构建时给动态表情的 JSON 写了 .gz，浏览器支持就直接发压缩版
+    preCompressed: true,
     setHeaders: (reply, filePath) => {
       reply.header(
         'Cache-Control',

@@ -18,6 +18,7 @@ import { Avatar, Empty, Modal, Spinner, toast, TopBar } from '../../components/u
 import { api, type GameCard, type GameEvent, type GameRoomView, type Gem } from '../../lib/api';
 import { CardBack, CardFace, cardLabel, FACE_ORDER, GEM_NAMES, GemDot, GEMS, isWild, type CardSize } from './cards';
 import { buzz, reducedMotion, setSoundOn, sfx, soundOn } from './fx';
+import { LEVEL_NAME, LevelPicker, saveLevel } from './levels';
 import '../games.css';
 import './table.css';
 
@@ -485,7 +486,12 @@ export function GameRoom() {
     <div className="games-page game-room">
       <TopBar
         title={`晶牌 · #${room.id}`}
-        sub={room.stake ? `每人押 ${room.stake} 颗 · 奖池 ${room.stake * room.seats.filter((s) => !s.bot).length}` : room.solo ? '和机器人' : '不押注'}
+        sub={[
+          room.stake ? `每人押 ${room.stake} 颗 · 奖池 ${room.stake * room.seats.filter((s) => !s.bot).length}` : room.solo ? '和机器人' : '不押注',
+          room.level && room.seats.some((s) => s.bot) ? `${LEVEL_NAME[room.level]}难度` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
         back
         right={
           <span className="table-top-actions">
@@ -885,6 +891,27 @@ function WaitingRoom({ room, sending, post }: { room: GameRoomView; sending: boo
           </div>
         ))}
       </div>
+      {room.level && (room.isHost || room.seats.some((s) => s.bot)) && (
+        <div className="waiting-level">
+          <span className="muted small">
+            机器人难度{room.winReward ? ` · 现在赢一局 +${room.winReward}` : ''}
+            {room.winReward ? <CrystalIcon size={12} /> : null}
+          </span>
+          {room.isHost ? (
+            <LevelPicker
+              value={room.level}
+              disabled={sending}
+              compact
+              onChange={(level) => {
+                saveLevel(level);
+                void post('level', { level });
+              }}
+            />
+          ) : (
+            <b>{LEVEL_NAME[room.level]}</b>
+          )}
+        </div>
+      )}
       {!inRoom ? (
         <button className="btn btn-primary" disabled={sending} onClick={() => post('join')}>
           <DoorOpen size={17} /> {room.stake ? `押 ${room.stake} 颗进房` : '进房'}
@@ -913,6 +940,10 @@ function WaitingRoom({ room, sending, post }: { room: GameRoomView; sending: boo
 
 function Finished({ room, post }: { room: GameRoomView; post: (path: string, body?: object) => Promise<unknown> }) {
   const nav = useNavigate();
+  const qc = useQueryClient();
+  useEffect(() => {
+    void qc.invalidateQueries({ queryKey: ['games-leaderboard'] });
+  }, [qc]);
   const [hidden, setHidden] = useState(false);
   const r = room.result;
   const me = room.mySeat;
@@ -948,6 +979,11 @@ function Finished({ room, post }: { room: GameRoomView; post: (path: string, bod
               <span className="game-over-prize">
                 今日胜利奖励 <CrystalIcon size={15} /> +{r.reward}
               </span>
+            )}
+            {won && !!r.points && (
+              <Link to="/games" className="game-over-points">
+                <Trophy size={14} /> 胜利榜 +{r.points} 分
+              </Link>
             )}
           </>
         ) : (
