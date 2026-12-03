@@ -1,5 +1,5 @@
 /**
- * 显示一个 Live2D 模型。父组件通过 ref 让它做表情、动作、说话（嘴巴跟着动）。
+ * 显示一个 Live2D 模型。父组件通过 ref 让它做表情、说话、想事情；点到它时它自己会有反应（animator.ts）。
  *
  * - 帧率限制在 30，页面切到后台、滑出屏幕时暂停
  * - 「减少动态效果」时只做表情，不自动播放待机动作
@@ -7,15 +7,16 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { loadLive2D, modelSettings } from './runtime';
 import { FRAMINGS, MODELS, type Emotion, type Framing, type FramingName, type ModelInfo } from './catalog';
+import { createAnimator, type Animator } from './animator';
 import './live2d.css';
 
 export interface Live2DHandle {
-  /** 做一个表情（有对应动作的同时播动作） */
+  /** 做一个表情（有对应动作的同时播一次动作；同一个动作正在播就不重来） */
   emote(e: Emotion): void;
-  /** 张嘴说话 ms 毫秒 */
-  talk(ms: number): void;
-  /** 随机播一个点身体的动作 */
-  poke(): void;
+  /** 把这段话说出来（嘴巴按字的节奏动） */
+  say(text: string): void;
+  /** 等回复：歪头、眼睛往上看 */
+  think(on: boolean): void;
 }
 
 type Model = import('untitled-pixi-live2d-engine/cubism').Live2DModel;
@@ -34,7 +35,7 @@ export const Live2DStage = forwardRef<Live2DHandle, {
 }>(function Live2DStage({ model: id, framing = 'stage', frame, className, onHit, onError }, ref) {
   const box = useRef<HTMLDivElement>(null);
   const modelRef = useRef<Model | null>(null);
-  const talkUntil = useRef(0);
+  const anim = useRef<Animator | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const hitRef = useRef(onHit);
   hitRef.current = onHit;
@@ -45,25 +46,10 @@ export const Live2DStage = forwardRef<Live2DHandle, {
   const info = MODELS[id];
 
   useImperativeHandle(ref, () => ({
-    emote(e) {
-      const m = modelRef.current;
-      if (!m || !info) return;
-      const act = info.emotions[e] ?? info.emotions.calm;
-      // 注意 expression() 不带参数是随机表情，没有就不调
-      if (act?.exp) void m.expression(act.exp);
-      if (act?.motion && !reduced()) void m.motion(act.motion[0], act.motion[1], 2);
-    },
-    talk(ms) {
-      talkUntil.current = Math.max(talkUntil.current, performance.now() + ms);
-    },
-    poke() {
-      const m = modelRef.current;
-      if (!m || !info || reduced()) return;
-      const g = info.tapGroup;
-      const n = g ? (m.internalModel.motionManager.definitions[g]?.length ?? 0) : 0;
-      if (g && n) void m.motion(g, Math.floor(Math.random() * n), 2);
-    },
-  }), [info]);
+    emote: (e) => anim.current?.emote(e),
+    say: (text) => anim.current?.speak(text),
+    think: (on) => anim.current?.think(on),
+  }), []);
 
   useEffect(() => {
     const el = box.current;
@@ -120,16 +106,7 @@ export const Live2DStage = forwardRef<Live2DHandle, {
       fit();
       ro = new ResizeObserver(fit);
       ro.observe(el);
-      // 嘴巴：说话期间每帧给一个起伏的开口值（盖过动作里的值）
-      const mouth = info.mouth;
-      const core = m.internalModel.coreModel as unknown as { setParameterValueById(id: string, v: number): void };
-      m.internalModel.on('beforeModelUpdate', () => {
-        const t = performance.now();
-        if (!mouth || t > talkUntil.current) return;
-        const v = 0.15 + 0.85 * Math.abs(Math.sin(t / 95) * Math.sin(t / 233 + 1));
-        core.setParameterValueById(mouth, v);
-      });
-      if (reduced()) m.internalModel.motionManager.stopAllMotions();
+      anim.current = createAnimator(m, info, EYES, reduced());
       // 点模型
       a.stage.eventMode = 'static';
       a.stage.hitArea = a.screen;
@@ -138,7 +115,13 @@ export const Live2DStage = forwardRef<Live2DHandle, {
         const b = m.getBounds();
         if (p.x < b.x || p.x > b.x + b.width || p.y < b.y || p.y > b.y + b.height) return;
         const areas = m.hitTest(p.x, p.y);
-        hitRef.current?.(areas.find((x) => /head/i.test(x)) ? 'Head' : 'Body');
+        // 没有头部判定区的模型：按角色在画布里的范围估头的位置
+        const top = b.y + info.box[0] * b.height;
+        const ch = (info.box[1] - info.box[0]) * b.height;
+        const head = areas.length ? areas.some((x) => /head|face/i.test(x)) : p.y < top + ch * (info.chibi ? 0.45 : 0.2);
+        const cx = b.x + (info.cx ?? 0.5) * b.width;
+        anim.current?.touch((p.x - cx) / (b.width * 0.25), head);
+        hitRef.current?.(head ? 'Head' : 'Body');
       });
       io = new IntersectionObserver(([e]) => {
         if (!app) return;
@@ -161,6 +144,8 @@ export const Live2DStage = forwardRef<Live2DHandle, {
       document.removeEventListener('visibilitychange', onVis);
       // 先销毁模型（它要从 app 的 ticker 上摘掉自己），再销毁 app。
       // 顺序反了 ticker 已经清空，会抛错；清理阶段抛错会让整个页面白屏，所以都兜住。
+      anim.current?.destroy();
+      anim.current = null;
       const m = modelRef.current;
       modelRef.current = null;
       if (m) {
@@ -182,6 +167,8 @@ export const Live2DStage = forwardRef<Live2DHandle, {
     </div>
   );
 });
+
+const EYES = ['ParamEyeLOpen', 'ParamEyeROpen', 'PARAM_EYE_L_OPEN', 'PARAM_EYE_R_OPEN'];
 
 function quietly(f: () => unknown) {
   try {

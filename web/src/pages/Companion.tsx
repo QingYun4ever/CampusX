@@ -263,7 +263,7 @@ function useChat(username: string, onBot: (m: DmMessage) => void) {
 }
 
 /** 说话时长：按字数估 */
-const talkMs = (text: string) => Math.min(7000, 500 + [...text].length * 85);
+const talkMs = (text: string) => Math.min(12000, 500 + [...text].length * 160);
 
 function StageTab({ d, username, onRice, setBond }: { d: CompanionDetail; username: string; onRice: () => void; setBond: (b: CompanionBond, rice?: number) => void }) {
   const me = useMe();
@@ -277,10 +277,12 @@ function StageTab({ d, username, onRice, setBond }: { d: CompanionDetail; userna
   const live2d = c.live2d && MODELS[c.live2d] ? c.live2d : null;
 
   const react = useCallback((emotion: Emotion, text: string) => {
+    stage.current?.think(false);
     stage.current?.emote(emotion);
-    stage.current?.talk(talkMs(text));
+    stage.current?.say(text);
     window.clearTimeout(calmTimer.current);
-    calmTimer.current = window.setTimeout(() => stage.current?.emote('calm'), talkMs(text) + 6000);
+    // 说完过一会儿表情慢慢回到平常（本来就是平常就不动）
+    if (emotion !== 'calm') calmTimer.current = window.setTimeout(() => stage.current?.emote('calm'), talkMs(text) + 5000);
   }, []);
   useEffect(() => () => window.clearTimeout(calmTimer.current), []);
 
@@ -290,7 +292,7 @@ function StageTab({ d, username, onRice, setBond }: { d: CompanionDetail; userna
     void qc.invalidateQueries({ queryKey: ['companion', username] });
   });
   useEffect(() => {
-    if (chat.waiting) stage.current?.emote('thinking');
+    stage.current?.think(chat.waiting);
   }, [chat.waiting]);
 
   // 新消息时滚到底
@@ -330,7 +332,6 @@ function StageTab({ d, username, onRice, setBond }: { d: CompanionDetail; userna
 
   // 点到它就算摸摸（不少模型没有头部判定区；每天次数服务端限制）
   const hit = async () => {
-    stage.current?.poke();
     if (!d.bond.patsLeft) return;
     try {
       const r = await api<{ gained: number; bond: CompanionBond }>(`/companions/c/${username}/pat`, { method: 'POST' });
@@ -449,7 +450,6 @@ function RoomTab({ d, username, onRice, setBond }: { d: CompanionDetail; usernam
   };
 
   const pat = async () => {
-    stage.current?.poke();
     if (busy) return;
     setBusy(true);
     try {
@@ -481,7 +481,7 @@ function RoomTab({ d, username, onRice, setBond }: { d: CompanionDetail; usernam
       float('🍚', 'rice');
       window.setTimeout(() => {
         stage.current?.emote('happy');
-        stage.current?.talk(1400);
+        stage.current?.say('嗯嗯，好吃！');
         float(`亲密度 +${r.gained}`);
       }, 650);
     } catch (e) {
