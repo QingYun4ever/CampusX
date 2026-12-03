@@ -37,6 +37,7 @@ import { trustProxyFn } from './ip.ts';
 import { backupRoutes } from './routes/backup.ts';
 import { startBackups } from './backup.ts';
 import { botRoutes } from './routes/bots.ts';
+import { companionRoutes } from './routes/companions.ts';
 import { registerBotApi, startBots } from './bots.ts';
 import { startPixiv } from './pixiv.ts';
 import { sweepExpiredPro } from './pro.ts';
@@ -151,6 +152,7 @@ await app.register(
     await api.register(loadRoutes);
     await api.register(backupRoutes);
     await api.register(botRoutes);
+    await api.register(companionRoutes);
   },
   { prefix: '/api' },
 );

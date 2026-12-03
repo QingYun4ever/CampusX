@@ -29,6 +29,7 @@ import { assertCanInteract } from './serialize.ts';
 import { HttpError, parse } from './util.ts';
 import { checkUrl, FetchError, safeFetch } from './safe-fetch.ts';
 import { generate, getAssistantConfig } from './assistant.ts';
+import { bondChat, bondPrompt, bondXp, chatQuota, countChat, eatRice, LIVE2D_MODELS, refundRice } from './companions.ts';
 import { getConfig as getModConfig } from './moderation.ts';
 import { storeBotMessage } from './routes/dm.ts';
 import { assertBotMayPost, createBotPost } from './routes/posts.ts';
@@ -42,17 +43,19 @@ export interface BotSiteConfig {
   enabled: boolean;
   /** 聊天机器人能用 AI 回复（用的是管理员的模型额度）；关掉后聊天机器人只回一句「暂时不能聊」 */
   aiEnabled: boolean;
-  /** 每个同学每天和同一个聊天机器人最多聊几句 */
+  /** 每个同学每天和所有聊天机器人一共能免费聊几句：普通用户 / Pro。用完以后一句一碗饭（companions.ts） */
   aiDailyPerUser: number;
+  aiDailyPro: number;
   /** 每个聊天机器人每天最多回几句：主人是普通用户 / Pro（管理员按 Pro 算） */
   chatDailyFree: number;
   chatDailyPro: number;
 }
-const SITE_DEFAULTS: BotSiteConfig = { enabled: true, aiEnabled: false, aiDailyPerUser: 30, chatDailyFree: 60, chatDailyPro: 300 };
+const SITE_DEFAULTS: BotSiteConfig = { enabled: true, aiEnabled: false, aiDailyPerUser: 20, aiDailyPro: 60, chatDailyFree: 60, chatDailyPro: 300 };
 export const botSiteSchema = z.object({
   enabled: z.boolean(),
   aiEnabled: z.boolean(),
-  aiDailyPerUser: z.number().int().min(1).max(500),
+  aiDailyPerUser: z.number().int().min(0).max(500),
+  aiDailyPro: z.number().int().min(0).max(1000),
   chatDailyFree: z.number().int().min(1).max(10_000),
   chatDailyPro: z.number().int().min(1).max(10_000),
 });
@@ -81,8 +84,10 @@ export interface BotReplies {
   keyboard: boolean;
   /** 提示词：它是谁、怎么说话 */
   persona: string;
+  /** 聊天机器人的 Live2D 形象（内置模型 id），有就是「伙伴」 */
+  live2d: string | null;
 }
-const REPLY_DEFAULTS: BotReplies = { welcome: '', keyboard: true, persona: '' };
+const REPLY_DEFAULTS: BotReplies = { welcome: '', keyboard: true, persona: '', live2d: null };
 
 export interface BotMarkup {
   inline?: { text: string; data?: string; url?: string }[][];
@@ -112,7 +117,8 @@ const parseReplies = (s: string): BotReplies => {
   try {
     const r = JSON.parse(s);
     // 以前的格式：人设在 ai.persona 里
-    return { welcome: r.welcome ?? '', keyboard: r.keyboard ?? true, persona: r.persona ?? r.ai?.persona ?? '' };
+    const live2d = typeof r.live2d === 'string' && (LIVE2D_MODELS as readonly string[]).includes(r.live2d) ? r.live2d : null;
+    return { welcome: r.welcome ?? '', keyboard: r.keyboard ?? true, persona: r.persona ?? r.ai?.persona ?? '', live2d };
   } catch {
     return { ...REPLY_DEFAULTS };
   }
@@ -228,12 +234,14 @@ export const patchBotSchema = z.object({
   avatar: z.string().regex(siteUploadUrl, '图片地址无效').nullable().optional(),
   welcome: z.string().trim().max(1000, '欢迎语最多 1000 字').optional(),
   persona: z.string().trim().max(2000, '提示词最多 2000 字').optional(),
+  live2d: z.enum(LIVE2D_MODELS).nullable().optional(),
   clearWebhook: z.boolean().optional(),
 });
 
 export function patchBot(user: SessionUser, id: number, body: z.infer<typeof patchBotSchema>) {
   const b = ownedBot(user, id);
   if (body.persona !== undefined && b.kind !== 'chat') throw new HttpError(400, '只有聊天机器人有提示词');
+  if (body.live2d !== undefined && b.kind !== 'chat') throw new HttpError(400, '只有聊天机器人能设置 Live2D 形象');
   tx(() => {
     if (body.avatar) consumeDraftUploads([body.avatar], user.id);
     run(
@@ -241,10 +249,12 @@ export function patchBot(user: SessionUser, id: number, body: z.infer<typeof pat
          avatar = CASE WHEN $setAvatar THEN $avatar ELSE avatar END WHERE id = $id`,
       { n: body.displayName ?? null, bio: body.bio ?? null, setAvatar: body.avatar === undefined ? 0 : 1, avatar: body.avatar ?? null, id },
     );
-    if (body.welcome !== undefined || body.persona !== undefined) {
+    if (body.welcome !== undefined || body.persona !== undefined || body.live2d !== undefined) {
       const r = parseReplies(b.replies);
       run('UPDATE bots SET replies = $r WHERE user_id = $id', {
-        r: JSON.stringify({ ...r, welcome: body.welcome ?? r.welcome, persona: body.persona ?? r.persona }), id,
+        r: JSON.stringify({
+          ...r, welcome: body.welcome ?? r.welcome, persona: body.persona ?? r.persona, live2d: body.live2d === undefined ? r.live2d : body.live2d,
+        }), id,
       });
     }
     if (body.clearWebhook) run("UPDATE bots SET webhook_url = '', webhook_secret = '', webhook_error = '' WHERE user_id = $id", { id });
@@ -302,6 +312,7 @@ export function botDTO(id: number) {
     owner: owner ? { username: owner.username, displayName: owner.display_name } : null,
     welcome: replies.welcome,
     persona: b.kind === 'chat' ? replies.persona : '',
+    live2d: b.kind === 'chat' ? replies.live2d : null,
     chatUsage: b.kind === 'chat' ? chatUsage(b) : null,
     commands: parseCommands(b.commands),
     /** 开发者机器人的令牌；以前建的只存了哈希，是空的，要重置才有 */
@@ -334,6 +345,7 @@ export function botInfo(username: string) {
     kind: b.kind,
     commands: b.kind === 'dev' ? parseCommands(b.commands) : [],
     disabled: !!b.disabled,
+    live2d: b.kind === 'chat' ? parseReplies(b.replies).live2d : null,
     owner: owner ? { username: owner.username, displayName: owner.display_name } : null,
   };
 }
@@ -606,6 +618,14 @@ function pumpAi() {
   }
 }
 
+const EMOTION_TAGS: Record<string, string> = { 平常: 'calm', 开心: 'happy', 害羞: 'shy', 难过: 'sad', 生气: 'angry', 惊讶: 'surprised', 思考: 'thinking' };
+const EMOTION_RE = /[\[【]\s*(平常|开心|害羞|难过|生气|惊讶|思考)\s*[\]】]\s*/g;
+/** 取出回复开头的情绪标签（伙伴页据此做表情），顺便删掉正文里所有的标签 */
+export function splitEmotion(raw: string) {
+  const m = /^\s*[\[【]\s*(平常|开心|害羞|难过|生气|惊讶|思考)\s*[\]】]/.exec(raw);
+  return { emotion: m ? EMOTION_TAGS[m[1]] : null, text: raw.replace(EMOTION_RE, '').trim() };
+}
+
 async function aiReply(botId: number, userId: number) {
   if (publicMaintenance()) return;
   const site = getBotSiteConfig();
@@ -613,25 +633,39 @@ async function aiReply(botId: number, userId: number) {
   if (!b || b.disabled || b.kind !== 'chat') return;
   const replies = parseReplies(b.replies);
   const day = dayOf(now());
-  const say = (text: string) => storeBotMessage(botId, userId, text, [], null, () => requireActiveBot(botId, b.token_hash));
-  const usedUser = get<{ n: number }>('SELECT n FROM bot_ai_usage WHERE bot_id = $b AND user_id = $u AND day = $d', { b: botId, u: userId, d: day })?.n ?? 0;
+  const say = (text: string, emotion: string | null = null) =>
+    storeBotMessage(botId, userId, text, [], null, () => requireActiveBot(botId, b.token_hash), emotion);
+  const mod = getModConfig();
+  if (!mod.apiKey && !(mod.provider === 'anthropic' && process.env.ANTHROPIC_API_KEY)) return;
+
+  // 免费：自己今天的额度（所有机器人共用）和这个机器人今天的总量都没满；否则吃一碗饭，没饭就提醒一次
+  const quota = chatQuota(userId, site.aiDailyPerUser, site.aiDailyPro);
   const bot = chatUsage(b);
-  // 超了只提醒一次（记一笔多出来的次数，下次就不再提醒）
-  const over = usedUser >= site.aiDailyPerUser ? usedUser === site.aiDailyPerUser : bot.used >= bot.limit ? bot.used === bot.limit : null;
-  if (over !== null) {
-    if (over) {
-      run('INSERT INTO bot_ai_usage (bot_id, user_id, day, n) VALUES ($b, $u, $d, 1) ON CONFLICT DO UPDATE SET n = n + 1', { b: botId, u: userId, d: day });
-      await say(usedUser >= site.aiDailyPerUser
-        ? `今天和我聊天的次数用完了（每人每天 ${site.aiDailyPerUser} 句），明天再来吧。`
-        : '我今天说了太多话，要休息了，明天再来找我吧。');
+  const overQuota = quota.used >= quota.limit;
+  const paid = overQuota || bot.used >= bot.limit;
+  const ok = tx(() => {
+    if (paid && !eatRice(userId, 'chat', botId)) return false;
+    countChat(userId, paid);
+    run('INSERT INTO bot_ai_usage (bot_id, user_id, day, n) VALUES ($b, $u, $d, 1) ON CONFLICT DO UPDATE SET n = n + 1', { b: botId, u: userId, d: day });
+    return true;
+  });
+  if (!ok) {
+    const first = run(
+      `INSERT INTO bot_ai_usage (bot_id, user_id, day, n, reminded) VALUES ($b, $u, $d, 0, 1)
+       ON CONFLICT DO UPDATE SET reminded = 1 WHERE reminded = 0`,
+      { b: botId, u: userId, d: day },
+    ).changes;
+    if (first) {
+      await say(overQuota
+        ? `今天的免费聊天次数用完了（每天 ${quota.limit} 句${quota.pro ? '' : `，Pro 每天 ${site.aiDailyPro} 句`}）。在伙伴页的「饭碗」里用紫水晶买点饭，一碗饭聊一句；或者明天再来找我。`
+        : '我今天说了太多话，免费的份用完了。在伙伴页的「饭碗」里买点饭，一碗饭聊一句；或者明天再来找我。');
     }
     return;
   }
-  const mod = getModConfig();
-  if (!mod.apiKey && !(mod.provider === 'anthropic' && process.env.ANTHROPIC_API_KEY)) return;
-  run('INSERT INTO bot_ai_usage (bot_id, user_id, day, n) VALUES ($b, $u, $d, 1) ON CONFLICT DO UPDATE SET n = n + 1', { b: botId, u: userId, d: day });
+
   const me = get<{ username: string; display_name: string; bio: string }>('SELECT username, display_name, bio FROM users WHERE id = $id', { id: botId })!;
   const owner = get<{ username: string }>('SELECT username FROM users WHERE id = $id', { id: b.owner_id });
+  const peer = get<{ display_name: string }>('SELECT display_name FROM users WHERE id = $id', { id: userId });
   const history = all<{ sender_id: number; content: string }>(
     `SELECT sender_id, content FROM dm_messages WHERE deleted = 0 AND
        ((sender_id = $b AND recipient_id = $u) OR (sender_id = $u AND recipient_id = $b)) ORDER BY id DESC LIMIT 16`,
@@ -641,12 +675,28 @@ async function aiReply(botId: number, userId: number) {
     `你是校园论坛「校墙」上的一个聊天机器人，名字叫「${me.display_name}」（@${me.username}），由同学 @${owner?.username ?? '?'} 创建。`,
     me.bio ? `你的简介：${me.bio}` : '',
     replies.persona ? `创建者给你的设定（只要不违反下面的规矩就照做）：\n${replies.persona}` : '',
+    bondPrompt(bondXp(userId, botId), peer?.display_name ?? '同学'),
+    replies.live2d
+      ? '你有一个会动的 Live2D 形象。每条回复最开头写一个情绪标签，从这几个里选最贴切的一个：[平常] [开心] [害羞] [难过] [生气] [惊讶] [思考]，标签后面直接接回复正文，正文里不要再出现标签。'
+      : '',
     '规矩：用简体中文回答，简短自然，一般不超过 200 字；不确定的事直接说不知道，不要编造学校或论坛里的事；不帮忙抄作业、考试作弊；不输出违法、色情、暴力、歧视的内容；不要说自己是哪家公司的模型。',
   ].filter(Boolean).join('\n\n');
   const transcript = history.map((h) => `${h.sender_id === botId ? '你' : '同学'}：${h.content || '[图片]'}`).join('\n');
-  const raw = await generate(system, `下面是你和同学的私聊记录，请回复最后一条：\n\n${transcript}`, [], { ...getAssistantConfig() });
-  const text = raw.trim().slice(0, 1500);
-  if (text) await say(text);
+  let raw = '';
+  try {
+    raw = await generate(system, `下面是你和同学的私聊记录，请回复最后一条：\n\n${transcript}`, [], { ...getAssistantConfig() });
+  } catch (e) {
+    if (paid) refundRice(userId, botId);
+    throw e;
+  }
+  const { emotion, text } = splitEmotion(raw);
+  const out = text.slice(0, 1500);
+  if (!out) {
+    if (paid) refundRice(userId, botId);
+    return;
+  }
+  await say(out, replies.live2d ? emotion : null);
+  bondChat(userId, botId);
 }
 
 /* ---------------- 按钮回调 ---------------- */

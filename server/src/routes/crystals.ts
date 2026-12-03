@@ -14,6 +14,8 @@ import { assertCanInteract } from '../serialize.ts';
 import { resolveTarget } from './posts.ts';
 import { cursorNum, me, parse } from '../util.ts';
 import { createMyInvite, myInvites } from '../invites.ts';
+import { getBotSiteConfig } from '../bots.ts';
+import { getAssistantConfig } from '../assistant.ts';
 
 export async function crystalRoutes(app: FastifyInstance) {
   app.get('/me/crystals', async (req, reply) => {
@@ -56,7 +58,10 @@ export async function crystalRoutes(app: FastifyInstance) {
   /* ---------- Pro ---------- */
   app.get('/me/pro', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    return proStatus(me(req).id);
+    const c = getBotSiteConfig();
+    const k = getAssistantConfig();
+    // AI 聊天的免费次数（普通 / Pro），Pro 页的权益里显示
+    return { ...proStatus(me(req).id), ai: { chat: [c.aiDailyPerUser, c.aiDailyPro], kirk: k.enabled ? [k.dailyLimit, k.dailyLimitPro] : null, kirkName: k.displayName } };
   });
 
   const proQuoteSchema = proConfigSchema.pick({ price: true, days: true });

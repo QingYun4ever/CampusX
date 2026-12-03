@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BadgeCheck, Bot, CalendarCheck, Check, Heart, Palette, Sparkles, Undo2 } from 'lucide-react';
+import { BadgeCheck, Bot, CalendarCheck, Check, Heart, MessageCircle, Palette, Sparkles, Undo2 } from 'lucide-react';
 import { CrystalAmount } from '../components/Crystal';
 import { NameText, ProBadge } from '../components/ProName';
 import { Avatar, Empty, Field, Spinner, Switch, toast, TopBar, Verified } from '../components/ui';
@@ -36,7 +36,7 @@ export function ProPage() {
       const r = await api<{ pro: ProStatus; wallet: Wallet; user: User }>('/me/pro/buy', {
         method: 'POST', body: { price: p.price, days: p.days },
       });
-      qc.setQueryData(['pro'], r.pro);
+      qc.setQueryData<ProStatus>(['pro'], (old) => ({ ...old, ...r.pro }));
       setWallet(r.wallet);
       setUser({ ...me, ...r.user });
       void qc.invalidateQueries({ queryKey: ['posts'] });
@@ -57,6 +57,13 @@ export function ProPage() {
     { icon: Heart, title: `被赞每天最多 ${p.perks.likedDailyCap} 颗`, text: '普通账号是 40 颗' },
     { icon: Undo2, title: `每 ${p.perks.freeMakeupDays} 天一次免费补签`, text: '断签一天，保住连签天数' },
     { icon: Bot, title: `${p.perks.chatBots} 个聊天机器人 + ${p.perks.devBots} 个开发者机器人`, text: '聊天机器人每天能回的话更多；普通账号 1 个聊天机器人' },
+    ...(p.ai
+      ? [{
+          icon: MessageCircle,
+          title: `和伙伴每天免费聊 ${p.ai.chat[1]} 句${p.ai.kirk ? `，问 ${p.ai.kirkName} ${p.ai.kirk[1]} 次` : ''}`,
+          text: `普通账号 ${p.ai.chat[0]} 句${p.ai.kirk ? `、${p.ai.kirk[0]} 次` : ''}；用完以后都是一碗饭一句`,
+        }]
+      : []),
   ];
 
   return (
@@ -117,7 +124,7 @@ function ProVerify({ p }: { p: ProStatus }) {
     setBusy(true);
     try {
       const r = await api<{ pro: ProStatus; user: User }>('/me/pro/verified', { method: 'PUT', body: { on } });
-      qc.setQueryData(['pro'], r.pro);
+      qc.setQueryData<ProStatus>(['pro'], (old) => ({ ...old, ...r.pro }));
       setUser({ ...me, ...r.user });
       void qc.invalidateQueries();
       toast(on ? '已领取蓝 V' : '已取消蓝 V');
@@ -171,7 +178,7 @@ function ProStyleEditor({ p }: { p: ProStatus }) {
     setBusy(true);
     try {
       const r = await api<{ pro: ProStatus; user: User }>('/me/pro/style', { method: 'PATCH', body: f });
-      qc.setQueryData(['pro'], r.pro);
+      qc.setQueryData<ProStatus>(['pro'], (old) => ({ ...old, ...r.pro }));
       setUser({ ...me, ...r.user });
       // 名字出现在各处缓存里
       void qc.invalidateQueries();

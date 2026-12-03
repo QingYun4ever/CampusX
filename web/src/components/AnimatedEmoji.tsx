@@ -167,3 +167,8 @@ export function JumboEmoji({ list }: { list: string[] }) {
     </span>
   );
 }
+
+/** 单个 emoji：有动画的用动画，没有的用原生字形（小屋家具用） */
+export function Emoji({ emoji, size }: { emoji: string; size: number }) {
+  return hasAnimation(emoji) ? <LottieEmoji emoji={emoji} size={size} /> : <GlyphEmoji emoji={emoji} size={size} />;
+}

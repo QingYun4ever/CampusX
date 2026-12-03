@@ -17,7 +17,7 @@ import {
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Copy, ImagePlus, MessageSquarePlus, Search, Send, Trash2, Undo2, Users, ExternalLink, SquareSlash,
+  AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Copy, ImagePlus, MessageSquarePlus, Search, Send, Sparkles, Trash2, Undo2, Users, ExternalLink, SquareSlash,
 } from 'lucide-react';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { PlainText } from '../components/PostCard';
@@ -26,8 +26,10 @@ import { useBlockToggle } from '../components/Safety';
 import { emojiText } from '../lib/customEmoji';
 import { Avatar, Empty, Modal, Spinner, toast, Verified } from '../components/ui';
 import { isAndroid } from '../lib/android';
-import { api, WEB_ORIGIN, type BotInfo, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
+import { api, type BotInfo, type ChatPage, type Conversation, type DmMessage, type DmUser, type GroupSummary, type Page, type User } from '../lib/api';
 import { useMe } from '../lib/auth';
+import { confirmBotInteraction } from '../lib/bot-disclosure';
+import { CompanionArt, useMyCompanions } from './Companions';
 import { useEscape } from '../lib/escape';
 import { DmImage, DM_IMAGE_LIMIT, DM_IMAGE_MAX_BYTES, DM_IMAGE_TYPES } from './DmImage';
 import './dm-media.css';
@@ -184,6 +186,7 @@ function ChatList({ active, activeGroup }: { active?: string; activeGroup?: numb
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="搜索" aria-label="搜索聊天" />
         </label>
       </div>
+      {!f && <CompanionStrip />}
       <div className="dm-items">
         {q.isPending ? (
           <Spinner />
@@ -246,6 +249,27 @@ function ChatList({ active, activeGroup }: { active?: string; activeGroup?: numb
   );
 }
 
+/** 私信列表顶部：我的伙伴（没有就不显示） */
+function CompanionStrip() {
+  const q = useMyCompanions();
+  const items = q.data?.items.filter((c) => !c.disabled) ?? [];
+  if (!items.length) return null;
+  return (
+    <div className="dm-companions" aria-label="我的伙伴">
+      {items.slice(0, 12).map((c) => (
+        <Link key={c.id} to={`/c/${c.username}`} className="dm-companion" title={`${c.displayName} · Lv${c.level}`}>
+          <CompanionArt c={c} size="sm" />
+          <span className="ellipsis">{c.displayName}</span>
+        </Link>
+      ))}
+      <Link to="/companions" className="dm-companion more">
+        <span className="cp-art sm"><Sparkles size={22} /></span>
+        <span>广场</span>
+      </Link>
+    </div>
+  );
+}
+
 /* ---------- 对话 ---------- */
 
 const MESSAGE_MAX_LENGTH = 2000;
@@ -282,7 +306,8 @@ function merge(list: ChatMessage[], incoming: DmMessage[], edited: DmMessage[] =
 
 type Ctx = { id: number; x: number; y: number } | null;
 
-function ChatView({ username }: { username: string }) {
+/** 一个私信对话。embedded：嵌在伙伴页「记录」里，不显示头部 */
+export function ChatView({ username, embedded }: { username: string; embedded?: boolean }) {
   const me = useMe();
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -309,7 +334,6 @@ function ChatView({ username }: { username: string }) {
   const pollCursor = useRef(0);
   const mutationCursor = useRef(0);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const acknowledgedBot = useRef<string | null>(null);
   const isBot = peer?.role === 'bot' && !!peer.appBot;
   const isBlocked = !!(block?.iBlocked || block?.blockedMe);
   const botInfo = useQuery({
@@ -429,35 +453,13 @@ function ChatView({ username }: { username: string }) {
     }
   };
 
-  const confirmBotInteraction = () => {
-    if (!isBot || !peer) return true;
-    const key = `txq_bot_disclosure:${WEB_ORIGIN}:${me.id}:${peer.id}`;
-    if (acknowledgedBot.current === key) return true;
-    try {
-      if (localStorage.getItem(key) === '1') return true;
-    } catch {
-      /* 禁止本地存储时，在本次打开的对话中记住确认。 */
-    }
-    if (!window.confirm(
-      `与机器人 @${peer.username} 互动前请注意：\n\n` +
-      '消息文字、图片张数、你的账号标识和按钮操作，可能通过 Webhook（自动转发）或机器人接口交给运营者的外部服务。' +
-      '启用 AI 回复时，近期对话文字可能发送给第三方 AI 服务。\n\n' +
-      '请不要发送密码、验证码或其他敏感信息。是否继续？',
-    )) return false;
-    acknowledgedBot.current = key;
-    try {
-      localStorage.setItem(key, '1');
-    } catch {
-      /* 本次对话已记住确认。 */
-    }
-    return true;
-  };
+  const confirmBot = () => !isBot || !peer || confirmBotInteraction(me.id, peer);
 
   const send = async (retry?: ChatMessage, quick?: string) => {
     if (!peer || isBlocked) return;
     const text = retry ? retry.content : quick ?? draft.trim();
     const attachments = retry ? retry.localImages : quick ? undefined : files;
-    if ((!text && !attachments?.length) || !confirmBotInteraction()) return;
+    if ((!text && !attachments?.length) || !confirmBot()) return;
     if (!retry && quick == null) {
       setDraft('');
       setFiles([]);
@@ -499,7 +501,7 @@ function ChatView({ username }: { username: string }) {
       window.open(b.url, '_blank', 'noopener');
       return;
     }
-    if (b.data === undefined || !confirmBotInteraction()) return;
+    if (b.data === undefined || !confirmBot()) return;
     try {
       const r = await api<{ text: string; alert: boolean }>(`/dm/messages/${m.id}/callback`, { body: { data: b.data } });
       if (r.text) (r.alert ? alert(r.text) : toast(r.text));
@@ -597,19 +599,19 @@ function ChatView({ username }: { username: string }) {
   if (error) {
     return (
       <section className="dm-chat">
-        <header className="dm-chat-head">
+        {!embedded && <header className="dm-chat-head">
           <button className="icon-btn dm-back" onClick={() => nav('/messages')} aria-label="返回">
             <ArrowLeft size={20} />
           </button>
-        </header>
+        </header>}
         <Empty title="打不开这个对话">{error}</Empty>
       </section>
     );
   }
 
   return (
-    <section className="dm-chat">
-      <header className="dm-chat-head">
+    <section className={`dm-chat ${embedded ? 'embedded' : ''}`}>
+      {!embedded && <header className="dm-chat-head">
         <button className="icon-btn dm-back" onClick={() => nav('/messages')} aria-label="返回聊天列表">
           <ArrowLeft size={20} />
         </button>
@@ -631,7 +633,12 @@ function ChatView({ username }: { username: string }) {
             </span>
           </Link>
         )}
-      </header>
+        {botInfo.data?.live2d && (
+          <Link to={`/c/${username}`} className="btn btn-outline sm dm-companion-btn" title="去陪伴页，和它面对面聊">
+            <Sparkles size={15} /> 陪伴
+          </Link>
+        )}
+      </header>}
 
       <div className="dm-scroll" ref={scroller} onScroll={onScroll}>
         {loading ? (

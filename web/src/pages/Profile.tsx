@@ -10,7 +10,8 @@ import { FollowButton } from '../components/FollowButton';
 import { useMediaResource } from '../components/MediaImage';
 import { ReportDialog, useBlockToggle } from '../components/Safety';
 import { Avatar, Empty, Field, Modal, PostSkeleton, Tabs, toast, toneFor, TopBar, useModalClose, usePopover, Verified } from '../components/ui';
-import { api, uploadImage, type Profile as ProfileT, type User } from '../lib/api';
+import { api, uploadImage, type CompanionBrief, type Profile as ProfileT, type User } from '../lib/api';
+import { CompanionArt } from './Companions';
 import { DECORATIONS } from '../lib/decorations';
 import { useAuth, useMe } from '../lib/auth';
 
@@ -136,6 +137,7 @@ export function Profile() {
           <div className="profile-bot muted">
             机器人 · 由 <Link to={`/u/${u.botOwner.username}`}>{u.botOwner.display_name}</Link> 创建 ·{' '}
             <Link to={`/messages/${u.username}`}>私聊它</Link>
+            {u.companion && <> · <Link to={`/c/${u.username}`}>伙伴页</Link></>}
           </div>
         )}
         <div className="profile-meta">
@@ -168,6 +170,7 @@ export function Profile() {
             ))}
           </div>
         )}
+        {u.role !== 'bot' && <ProfileCompanions username={u.username} isMe={isMe} />}
         <div className="profile-stats">
           <Link to={`/u/${u.username}/following`}>
             <b>{u.following}</b> 正在关注
@@ -423,3 +426,26 @@ export function UserRow({ user: u, showFollow = true }: { user: User; showFollow
   );
 }
 
+
+/** 个人主页：TA 建的伙伴（聊天机器人） */
+function ProfileCompanions({ username, isMe }: { username: string; isMe: boolean }) {
+  const q = useQuery({
+    queryKey: ['companions-by', username],
+    queryFn: () => api<{ items: CompanionBrief[] }>(`/companions/by/${username}`),
+    staleTime: 60_000,
+  });
+  if (!q.data?.items.length) return null;
+  return (
+    <div className="profile-companions">
+      <span className="muted small">{isMe ? '我的伙伴' : 'TA 的伙伴'}</span>
+      <div className="dm-companions">
+        {q.data.items.map((c) => (
+          <Link key={c.id} to={`/c/${c.username}`} className="dm-companion" title={c.bio || c.displayName}>
+            <CompanionArt c={c} size="sm" />
+            <span className="ellipsis">{c.displayName}</span>
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,43 @@
+.l2d-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  touch-action: pan-y;
+}
+.l2d-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+.l2d-stage.ready .l2d-canvas {
+  opacity: 1;
+}
+.l2d-loading {
+  position: absolute;
+  left: 50%;
+  top: 45%;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: l2d-spin 0.9s linear infinite;
+}
+@keyframes l2d-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.l2d-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  font-size: 14px;
+}

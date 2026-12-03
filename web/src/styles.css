@@ -6115,3 +6115,50 @@ button.dm-peer.group-head {
   font-size: 13px;
   font-weight: 600;
 }
+
+/* 私信头部：去伙伴页 */
+.dm-companion-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+  gap: 4px;
+}
+/* 私信列表顶部：我的伙伴 */
+.dm-companions {
+  display: flex;
+  gap: 12px;
+  padding: 4px 16px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.dm-companions::-webkit-scrollbar {
+  display: none;
+}
+.dm-companion {
+  flex: 0 0 auto;
+  width: 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: inherit;
+  text-decoration: none;
+  font-size: 12px;
+}
+.dm-companion .cp-art.sm {
+  width: 52px;
+  height: 52px;
+}
+.dm-companion > span.ellipsis {
+  max-width: 100%;
+}
+.dm-companion.more .cp-art {
+  color: var(--text-2);
+}
+.profile-companions {
+  margin-top: 12px;
+}
+.profile-companions .dm-companions {
+  padding: 6px 0 0;
+  border: 0;
+}

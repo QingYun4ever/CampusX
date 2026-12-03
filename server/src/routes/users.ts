@@ -174,6 +174,8 @@ export async function userRoutes(app: FastifyInstance) {
       botOwner: u.appBot
         ? get<{ username: string; display_name: string }>('SELECT o.username, o.display_name FROM users b JOIN users o ON o.id = b.bot_owner_id WHERE b.id = $id', { id: u.id }) ?? null
         : null,
+      /** 聊天机器人有伙伴页 */
+      companion: !!u.appBot && !!get('SELECT 1 FROM bots WHERE user_id = $id AND kind = \'chat\'', { id: u.id }),
       // 等级最高的几个吧（只列加入了、而且看的人看得到的吧）
       boardLevels: all<{ slug: string; name: string; icon: string; avatar: string | null; exp: number; level_titles: string }>(
         `SELECT b.slug, b.name, b.icon, b.avatar, e.exp, b.level_titles FROM board_exp e

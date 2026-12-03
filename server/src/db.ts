@@ -1077,3 +1077,47 @@ if (addColumn('game_rooms', 'points', 'INTEGER NOT NULL DEFAULT 0')) {
     WHERE status = 'finished' AND winner_id IS NOT NULL`);
 }
 db.exec("CREATE INDEX IF NOT EXISTS idx_game_rooms_winner ON game_rooms(finished_at, winner_id) WHERE status = 'finished' AND points > 0");
+// 伙伴（带 Live2D 形象的聊天机器人）：饭碗、亲密度、小屋
+// 饭：用紫水晶买，超出每日免费额度后和 AI 聊一句（Kirk 或聊天机器人）吃一碗，也可以在小屋里喂
+addColumn('users', 'rice', 'INTEGER NOT NULL DEFAULT 0');
+// 机器人回复带的情绪（伙伴页据此做表情）
+addColumn('dm_messages', 'emotion', 'TEXT');
+// 今天额度用完、没有饭时只提醒一次
+addColumn('bot_ai_usage', 'reminded', 'INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS rice_log (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  delta      INTEGER NOT NULL,
+  kind       TEXT NOT NULL,
+  bot_id     INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rice_log_user ON rice_log(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_rice_log_bot ON rice_log(bot_id, created_at) WHERE bot_id IS NOT NULL;
+-- 每人每天和所有聊天机器人共用的免费额度
+CREATE TABLE IF NOT EXISTS ai_daily (
+  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day       TEXT NOT NULL,
+  chat_free INTEGER NOT NULL DEFAULT 0,
+  chat_paid INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, day)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS companion_bonds (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  bot_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  xp          INTEGER NOT NULL DEFAULT 0,
+  chats       INTEGER NOT NULL DEFAULT 0,
+  fed         INTEGER NOT NULL DEFAULT 0,
+  day         TEXT NOT NULL DEFAULT '',
+  chat_xp     INTEGER NOT NULL DEFAULT 0,
+  pats        INTEGER NOT NULL DEFAULT 0,
+  feeds       INTEGER NOT NULL DEFAULT 0,
+  visited     INTEGER NOT NULL DEFAULT 0,
+  room        TEXT NOT NULL DEFAULT '{}',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, bot_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_companion_bonds_bot ON companion_bonds(bot_id, xp);
+`);

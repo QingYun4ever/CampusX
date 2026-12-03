@@ -585,7 +585,7 @@ export function ProAdminPage({ head }: { head: Head }) {
 /* ---------------- 机器人 ---------------- */
 
 interface BotsAdmin {
-  config: { enabled: boolean; aiEnabled: boolean; aiDailyPerUser: number; chatDailyFree: number; chatDailyPro: number };
+  config: { enabled: boolean; aiEnabled: boolean; aiDailyPerUser: number; aiDailyPro: number; chatDailyFree: number; chatDailyPro: number };
   bots: {
     id: number; username: string; displayName: string; avatar: string | null; disabled: boolean;
     kind: 'chat' | 'dev' | 'pixiv'; boards: { slug: string; name: string }[];
@@ -643,14 +643,18 @@ export function BotsAdminPage({ head }: { head: Head }) {
           <div className="setting-row">
             <div>
               <div className="name">聊天机器人用 AI 回复</div>
-              <div className="muted small">用的是「内容审核」里配置的模型和密钥，会消耗你的额度。关掉后聊天机器人只回一句「暂时不能聊」</div>
+              <div className="muted small">用的是「内容审核」里配置的模型和密钥，会消耗你的额度。关掉后聊天机器人只回一句「暂时不能聊」。免费次数用完后，同学一碗饭（紫水晶买）聊一句，机器人每天的上限也一样可以用饭突破</div>
             </div>
             <Switch on={f.aiEnabled} onChange={(v) => setF({ ...f, aiEnabled: v })} label="机器人 AI 聊天" />
           </div>
           <div className="row">
             <label className="backup-num">
-              <span className="muted small">每个同学每天最多聊几句</span>
-              <input type="number" min={1} max={500} value={f.aiDailyPerUser} onChange={(e) => setF({ ...f, aiDailyPerUser: Number(e.target.value) || 1 })} />
+              <span className="muted small">每个同学每天免费聊几句（所有伙伴合计）</span>
+              <input type="number" min={0} max={500} value={f.aiDailyPerUser} onChange={(e) => setF({ ...f, aiDailyPerUser: Math.max(0, Number(e.target.value) || 0) })} />
+            </label>
+            <label className="backup-num">
+              <span className="muted small">Pro 同学每天免费聊几句</span>
+              <input type="number" min={0} max={1000} value={f.aiDailyPro} onChange={(e) => setF({ ...f, aiDailyPro: Math.max(0, Number(e.target.value) || 0) })} />
             </label>
             <label className="backup-num">
               <span className="muted small">每个机器人每天最多回几句（普通）</span>

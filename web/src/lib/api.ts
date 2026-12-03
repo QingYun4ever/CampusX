@@ -327,6 +327,8 @@ export interface User extends UserLite {
 export interface Profile extends User {
   /** 机器人的主人（只有同学建的机器人有） */
   botOwner?: { username: string; display_name: string } | null;
+  /** 聊天机器人：有伙伴页 */
+  companion?: boolean;
   followers: number;
   following: number;
   postsCount: number;
@@ -538,6 +540,8 @@ export interface DmMessage {
   markup?: BotMarkup | null;
   editedAt?: number | null;
   mutationVersion: number;
+  /** 伙伴回复的情绪（Live2D 做表情） */
+  emotion?: string | null;
 }
 export interface BotMarkup {
   inline?: { text: string; data?: string; url?: string }[][];
@@ -638,7 +642,7 @@ export interface Wallet {
 export interface CrystalEntry {
   id: number;
   kind: 'checkin' | 'liked' | 'task' | 'buy' | 'tip_in' | 'tip_out' | 'revoke' | 'boost' | 'boost_refund' | 'event' | 'invite' | 'admin' | 'game_stake' | 'game_refund' | 'game_win' | 'game_reward'
-    | 'pro' | 'board' | 'makeup' | 'daily';
+    | 'pro' | 'board' | 'makeup' | 'daily' | 'rice' | 'companion';
   ref: string;
   /** 活动名 */
   note?: string | null;
@@ -820,6 +824,7 @@ export interface AssistantConfig {
   model: string;
   persona: string;
   dailyLimit: number;
+  dailyLimitPro: number;
   botId: number | null;
   provider: 'anthropic' | 'openai';
   defaultModel: string;
@@ -972,6 +977,8 @@ export interface GameLeaderboard {
 
 /* ---------- 校墙 Pro ---------- */
 export interface ProStatus {
+  /** AI 聊天每天的免费次数 [普通, Pro]（只有 /me/pro 带） */
+  ai?: { chat: [number, number]; kirk: [number, number] | null; kirkName: string };
   active: boolean;
   until: number | null;
   price: number;
@@ -998,6 +1005,8 @@ export interface Bot {
   owner: { username: string; displayName: string } | null;
   welcome: string;
   persona: string;
+  /** 聊天机器人的 Live2D 形象 */
+  live2d: string | null;
   /** 聊天机器人今天回了几句 / 最多几句 */
   chatUsage: { used: number; limit: number } | null;
   commands: BotCommand[];
@@ -1069,4 +1078,54 @@ export interface BotInfo {
   commands: BotCommand[];
   disabled: boolean;
   owner: { username: string; displayName: string } | null;
+  live2d: string | null;
+}
+
+/* ---------- 伙伴 ---------- */
+export interface CompanionBrief {
+  id: number;
+  username: string;
+  displayName: string;
+  bio: string;
+  avatar: string | null;
+  live2d: string | null;
+  disabled: boolean;
+}
+export type RoomSlot = 'theme' | 'wall' | 'window' | 'left' | 'right' | 'desk' | 'rug';
+export interface Furniture { id: string; slot: RoomSlot; name: string; emoji: string; level: number; comfort: number }
+export interface CompanionBond {
+  level: number;
+  title: string;
+  xp: number;
+  from: number;
+  next: number | null;
+  chats: number;
+  fed: number;
+  patsLeft: number;
+  feedsLeft: number;
+  full: number;
+  visitedToday: boolean;
+  room: Partial<Record<RoomSlot, string>>;
+  comfort: number;
+  visitXp: number;
+}
+export interface ChatQuota { used: number; paid: number; limit: number; freeLimit: number; proLimit: number; pro: boolean }
+export interface CompanionDetail {
+  companion: CompanionBrief & { owner: { username: string; displayName: string } | null; mine: boolean };
+  bond: CompanionBond;
+  rice: number;
+  quota: ChatQuota;
+  furniture: Furniture[];
+  xpRules: { chatXp: number; chatXpDailyCap: number; patXp: number; patsPerDay: number; feedXp: number; feedsPerDay: number };
+}
+export interface RiceWallet {
+  rice: number;
+  packs: { n: number; price: number }[];
+  log: { id: number; delta: number; label: string; createdAt: number }[];
+  chat: ChatQuota;
+  kirk: { name: string; username: string; used: number; limit: number; freeLimit: number; proLimit: number } | null;
+}
+export interface MyCompanions { items: (CompanionBrief & { level: number; visitedToday: boolean })[]; rice: number }
+export interface ExploreCompanions {
+  items: (CompanionBrief & { owner: { username: string; displayName: string } | null; chatters: number; fed: number; myLevel: number | null })[];
 }

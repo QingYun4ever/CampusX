@@ -46,6 +46,8 @@ const ChannelChat = lazy(() => import('./pages/ChannelChat'));
 const Games = lazy(() => import('./pages/Games').then(({ Games }) => ({ default: Games })));
 const GameRoom = lazy(() => import('./pages/Games').then(({ GameRoom }) => ({ default: GameRoom })));
 const Messages = lazy(() => import('./pages/Messages').then(({ Messages }) => ({ default: Messages })));
+const Companions = lazy(() => import('./pages/Companions'));
+const CompanionPage = lazy(() => import('./pages/Companion'));
 const TagPage = lazy(() => import('./pages/Tag').then(({ TagPage }) => ({ default: TagPage })));
 
 /** BrowserRouter 在 history.state.idx 里记录应用内历史位置。 */
@@ -178,6 +180,8 @@ export function App() {
           <Route path="/messages" element={<Messages />} />
           <Route path="/messages/:username" element={<Messages />} />
           <Route path="/groups/:groupId" element={<Messages />} />
+          <Route path="/companions" element={<Companions />} />
+          <Route path="/c/:username" element={<CompanionPage />} />
           <Route path="/games" element={<Games />} />
           <Route path="/games/:roomId" element={<GameRoom />} />
           <Route path="*" element={<Empty title="页面不存在">链接可能有误，或者页面已被删除。</Empty>} />

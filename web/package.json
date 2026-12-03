@@ -30,6 +30,7 @@
     "lottie-web": "5.12.2",
     "lucide-react": "^1.77.0",
     "mediabunny": "1.65.2",
+    "pixi.js": "8.22.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -38,6 +39,7 @@
     "rehype-katex": "^7.0.1",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
-    "remark-math": "^6.0.0"
+    "remark-math": "^6.0.0",
+    "untitled-pixi-live2d-engine": "1.4.0"
   }
 }

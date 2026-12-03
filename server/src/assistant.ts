@@ -4,7 +4,8 @@
  *
  * - 用的是「内容审核」里配置的模型接口（同一个密钥），可以单独换一个模型
  * - 助手是一个普通账号（role = 'bot'），不能登录；它发的回复和别人的回复一样能赞、能举报
- * - 每人每 24 小时最多问 dailyLimit 次；同时最多处理 2 个，排队最多 50 个
+ * - 每人每 24 小时免费问 dailyLimit 次（Pro dailyLimitPro 次），超出后每问一次吃一碗饭（companions.ts），没饭只提醒一次；
+ *   同时最多处理 2 个，排队最多 50 个
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
@@ -14,6 +15,8 @@ import { publishEffects, publishHooks } from './serialize.ts';
 import { EMOJI_TOKEN } from './emoji-tokens.ts';
 import { MAX_REVIEW_IMAGE_BYTES } from './site-uploads.ts';
 import { HttpError } from './util.ts';
+import { eatRice, refundRice } from './companions.ts';
+import { isPro } from './pro.ts';
 
 export interface AssistantConfig {
   enabled: boolean;
@@ -24,6 +27,7 @@ export interface AssistantConfig {
   /** 管理员补充的人设、规矩 */
   persona: string;
   dailyLimit: number;
+  dailyLimitPro: number;
   /** 助手账号的用户 id（自动创建） */
   botId: number | null;
 }
@@ -34,7 +38,8 @@ const DEFAULTS: AssistantConfig = {
   displayName: 'Kirk',
   model: '',
   persona: '',
-  dailyLimit: 20,
+  dailyLimit: 10,
+  dailyLimitPro: 25,
   botId: null,
 };
 
@@ -44,7 +49,8 @@ export const assistantSchema = z.object({
   displayName: z.string().trim().min(1, '请填写昵称').max(20, '昵称最多 20 字'),
   model: z.string().trim().max(100),
   persona: z.string().trim().max(1000, '补充设定最多 1000 字'),
-  dailyLimit: z.number().int().min(1).max(200),
+  dailyLimit: z.number().int().min(0).max(200),
+  dailyLimitPro: z.number().int().min(0).max(500),
 });
 
 const MAX_REPLY = 400;
@@ -55,7 +61,15 @@ const MAX_QUEUE = 50;
 export function getAssistantConfig(): AssistantConfig {
   const row = get<{ value: string }>("SELECT value FROM settings WHERE key = 'assistant'");
   try {
-    return row ? { ...DEFAULTS, ...JSON.parse(row.value) } : { ...DEFAULTS };
+    if (!row) return { ...DEFAULTS };
+    const c = JSON.parse(row.value) as Partial<AssistantConfig>;
+    // 0.34 以前没有 Pro 的次数：改成免费 10、Pro 25
+    if (c.dailyLimitPro === undefined) {
+      const next = { ...DEFAULTS, ...c, dailyLimit: DEFAULTS.dailyLimit, dailyLimitPro: DEFAULTS.dailyLimitPro };
+      saveAssistantConfig(next);
+      return next;
+    }
+    return { ...DEFAULTS, ...c };
   } catch {
     return { ...DEFAULTS };
   }
@@ -94,6 +108,19 @@ export function publicAssistantConfig() {
   const mod = getModConfig();
   const hasKey = !!mod.apiKey || (mod.provider === 'anthropic' && !!process.env.ANTHROPIC_API_KEY);
   return { ...c, provider: mod.provider, defaultModel: mod.model, hasKey };
+}
+
+/** 某人 24 小时内问了 Kirk 几次、免费能问几次（饭碗页显示） */
+export function kirkUsage(userId: number) {
+  const c = getAssistantConfig();
+  if (!c.enabled || !c.botId) return null;
+  const pro = isPro(userId);
+  const used = get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM posts b JOIN posts q ON q.id = b.parent_id
+     WHERE b.author_id = $bot AND q.author_id = $u AND b.created_at > $since`,
+    { bot: c.botId, u: userId, since: now() - 86_400_000 },
+  )!.n;
+  return { name: c.displayName, username: c.username, used, limit: pro ? c.dailyLimitPro : c.dailyLimit, freeLimit: c.dailyLimit, proLimit: c.dailyLimitPro };
 }
 
 /* ---------------- 排队 ---------------- */
@@ -308,16 +335,23 @@ async function answer(postId: number) {
   // 拉黑了助手，就不回
   if (get('SELECT 1 FROM blocks WHERE blocker_id = $u AND blocked_id = $bot', { u: trigger.author_id, bot: c.botId })) return;
 
-  // 每人每 24 小时的次数；刚好用完的那一次提醒一下，之后不再回
+  // 每人每 24 小时的免费次数；用完以后有饭就吃一碗接着回，没饭只在刚好用完的那一次提醒一下
+  const pro = isPro(trigger.author_id);
+  const limit = pro ? c.dailyLimitPro : c.dailyLimit;
   const used = get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM posts b JOIN posts q ON q.id = b.parent_id
      WHERE b.author_id = $bot AND q.author_id = $u AND b.created_at > $since`,
     { bot: c.botId, u: trigger.author_id, since: now() - 86_400_000 },
   )!.n;
-  if (used > c.dailyLimit) return;
-  if (used === c.dailyLimit) {
-    postReply(c, trigger, `今天问我的次数用完啦（每天 ${c.dailyLimit} 次），明天再来吧。`);
-    return;
+  let paid = false;
+  if (used >= limit) {
+    paid = tx(() => eatRice(trigger.author_id, 'kirk'));
+    if (!paid) {
+      if (used === limit) {
+        postReply(c, trigger, `今天问我的次数用完啦（每天 ${limit} 次${pro ? '' : `，Pro 每天 ${c.dailyLimitPro} 次`}）。可以在「伙伴」页的饭碗里用紫水晶买点饭，一碗饭多问一次。`);
+      }
+      return;
+    }
   }
 
   const thread: ThreadPost[] = [trigger];
@@ -336,10 +370,15 @@ async function answer(postId: number) {
   const board = trigger.board_id ? (get<{ name: string }>('SELECT name FROM boards WHERE id = $id', { id: trigger.board_id })?.name ?? null) : null;
 
   const images = await threadImages(thread);
-  const raw = await generate(systemPrompt(c), transcript(thread, board, c, images), images.map((x) => x.img), c);
-  const content = tidyReply(raw);
+  let content = '';
+  try {
+    content = tidyReply(await generate(systemPrompt(c), transcript(thread, board, c, images), images.map((x) => x.img), c));
+  } finally {
+    // 没回出东西：吃掉的饭退回去
+    if (paid && !content) refundRice(trigger.author_id);
+  }
   if (!content) return;
-  postReply(c, trigger, content);
+  if (!postReply(c, trigger, content) && paid) refundRice(trigger.author_id);
 }
 
 /** 重启后，把还没回的、最近 10 分钟内 @ 了助手的帖子补上 */

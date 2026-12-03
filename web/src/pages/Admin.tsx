@@ -1335,7 +1335,7 @@ function AssistantPage() {
     try {
       const next = await api<AssistantConfig>('/admin/assistant', {
         method: 'PUT',
-        body: { enabled: f.enabled, username: f.username, displayName: f.displayName, model: f.model, persona: f.persona, dailyLimit: f.dailyLimit },
+        body: { enabled: f.enabled, username: f.username, displayName: f.displayName, model: f.model, persona: f.persona, dailyLimit: f.dailyLimit, dailyLimitPro: f.dailyLimitPro },
       });
       setF(next);
       qc.setQueryData(['admin-assistant'], next);
@@ -1395,10 +1395,17 @@ function AssistantPage() {
             ))}
           </datalist>
           <Field
-            label="每人每天最多问几次"
+            label="每人每天免费问几次"
             inputMode="numeric"
             value={String(f.dailyLimit)}
-            onChange={(v) => set({ dailyLimit: Math.min(200, Number(v.replace(/\D/g, '')) || 1) })}
+            onChange={(v) => set({ dailyLimit: Math.min(200, Number(v.replace(/\D/g, '')) || 0) })}
+          />
+          <Field
+            label="Pro 每天免费问几次"
+            inputMode="numeric"
+            value={String(f.dailyLimitPro)}
+            onChange={(v) => set({ dailyLimitPro: Math.min(500, Number(v.replace(/\D/g, '')) || 0) })}
+            hint="用完以后一碗饭（紫水晶买）问一次"
           />
           <Field
             label="补充设定（选填）"

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronRight, Code2, Copy, Eye, EyeOff, Images, LogOut, MessageCircle, Plus, RotateCw, Trash2 } from 'lucide-react';
@@ -6,6 +6,7 @@ import { Avatar, Empty, Field, Modal, Spinner, toast, TopBar } from '../componen
 import { api, uploadImage, type Bot, type BotKind, type BotQuota } from '../lib/api';
 import { fullTime, timeAgo } from '../lib/format';
 import { PixivSection } from './PixivBot';
+import { MODEL_LIST, MODELS, previewOf } from '../live2d/catalog';
 import './bots.css';
 
 type Mine = { quota: BotQuota; ai: boolean; bots: Bot[] };
@@ -195,11 +196,13 @@ export function BotEditor() {
         {b.disabled && <div className="bot-warn">这个机器人已被管理员停用：不会回复消息，也不能发帖。</div>}
         <div className="bot-links">
           <Link to={`/messages/${b.username}`} className="btn btn-outline sm">私聊试试</Link>
+          {b.kind === 'chat' && <Link to={`/c/${b.username}`} className="btn btn-outline sm">伙伴页</Link>}
           <Link to={`/u/${b.username}`} className="btn btn-outline sm">主页</Link>
           {b.kind === 'dev' && <Link to="/bots/docs" className="btn btn-outline sm"><BookOpen size={15} />开发文档</Link>}
         </div>
         {b.kind === 'pixiv' && <PixivSection bot={b} />}
         <ProfileSection b={b} onSaved={set} />
+        {b.kind === 'chat' && <Live2DSection b={b} onSaved={set} />}
         {b.kind === 'chat' && <ChatSection b={b} ai={mine.data?.ai ?? true} onSaved={set} />}
         {b.kind === 'dev' && <TokenSection b={b} onSaved={set} />}
         {b.kind !== 'chat' && <BoardsSection b={b} onSaved={set} />}
@@ -301,6 +304,44 @@ function ChatSection({ b, ai, onSaved }: SectionProps & { ai: boolean }) {
     </section>
   );
 }
+
+/** 聊天机器人的 Live2D 形象：选了以后有伙伴页（形象 + 对话 + 小屋），回复带表情 */
+function Live2DSection({ b, onSaved }: SectionProps) {
+  const { busy, save } = useSave(b, onSaved);
+  const [preview, setPreview] = useState<string | null>(null);
+  return (
+    <section className="bot-section">
+      <h2>形象</h2>
+      <p className="muted small">选一个 Live2D 形象，同学在它的伙伴页能看到它动起来、做表情。不选就用头像。</p>
+      <div className="bot-l2d-grid">
+        <button className={`bot-l2d ${!b.live2d ? 'on' : ''}`} disabled={busy} onClick={() => void save({ live2d: null })}>
+          <span className="bot-l2d-art"><Avatar src={b.avatar} name={b.displayName} size={56} /></span>
+          <span>用头像</span>
+        </button>
+        {MODEL_LIST.map((m) => (
+          <button key={m.id} className={`bot-l2d ${b.live2d === m.id ? 'on' : ''}`} disabled={busy} onClick={() => void save({ live2d: m.id })}>
+            <span className="bot-l2d-art"><img src={previewOf(m.id) ?? ''} alt="" loading="lazy" /></span>
+            <span>{m.name}</span>
+            <small className="muted">{m.desc}</small>
+          </button>
+        ))}
+      </div>
+      {b.live2d && (
+        <button className="btn btn-outline sm" onClick={() => setPreview(b.live2d)}>看看动起来的样子</button>
+      )}
+      <p className="muted small">形象来自 Live2D 官方示例模型（Live2D Free Material License）。</p>
+      {preview && (
+        <Modal title={MODELS[preview]?.name ?? '形象'} onClose={() => setPreview(null)} className="bot-l2d-preview">
+          <Suspense fallback={<Spinner />}>
+            <LazyStage model={preview} framing="stage" />
+          </Suspense>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
+const LazyStage = lazy(() => import('../live2d/Live2DStage').then((m) => ({ default: m.Live2DStage })));
 
 function TokenSection({ b, onSaved }: SectionProps) {
   const [show, setShow] = useState(false);

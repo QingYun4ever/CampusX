@@ -92,7 +92,7 @@ export async function readImageMessage(req: FastifyRequest) {
 
 function storeMessage(
   senderId: number, recipientId: number, content: string, filenames: string[], emojis: readonly string[],
-  authorize?: () => void, markup: BotMarkup | null = null,
+  authorize?: () => void, markup: BotMarkup | null = null, emotion: string | null = null,
 ) {
   const createdAt = now();
   const insert = () => {
@@ -101,8 +101,8 @@ function storeMessage(
     assertCanInteract(senderId, recipientId);
     markEmojisSent(emojis);
     const { lastId } = run(
-      'INSERT INTO dm_messages (sender_id, recipient_id, content, created_at, markup) VALUES ($s, $r, $c, $t, $m)',
-      { s: senderId, r: recipientId, c: content, t: createdAt, m: markup ? JSON.stringify(markup) : null },
+      'INSERT INTO dm_messages (sender_id, recipient_id, content, created_at, markup, emotion) VALUES ($s, $r, $c, $t, $m, $e)',
+      { s: senderId, r: recipientId, c: content, t: createdAt, m: markup ? JSON.stringify(markup) : null, e: emotion },
     );
     filenames.forEach((filename, position) => {
       run('INSERT INTO dm_message_images (message_id, position, filename) VALUES ($id, $position, $filename)', {
@@ -110,7 +110,7 @@ function storeMessage(
       });
     });
     return {
-      id: lastId, senderId, content, deleted: false, createdAt, mutationVersion: 0, markup,
+      id: lastId, senderId, content, deleted: false, createdAt, mutationVersion: 0, markup, emotion,
       images: filenames.map((_, position) => imageUrl(lastId, position)),
     };
   };
@@ -147,6 +147,8 @@ function message(r: Row, images: string[]) {
     images: deleted ? [] : images,
     /** 机器人消息带的按钮 */
     markup: deleted || !r.markup ? null : (JSON.parse(r.markup as string) as BotMarkup),
+    /** 伙伴回复的情绪（Live2D 做表情用） */
+    emotion: (r.emotion as string | null) ?? null,
     editedAt: (r.edited_at as number | null) ?? null,
     mutationVersion: r.mutation_version as number,
   };
@@ -155,6 +157,7 @@ function message(r: Row, images: string[]) {
 /** 机器人发私信（bots.ts）：可以带图片和按钮。images 是已经检查过的图片 */
 export async function storeBotMessage(
   botId: number, userId: number, content: string, images: UploadedImage[], markup: BotMarkup | null, authorize: () => void,
+  emotion: string | null = null,
 ) {
   if (images.length) authorize();
   const filenames: string[] = [];
@@ -170,7 +173,7 @@ export async function storeBotMessage(
         await handle.close();
       }
     }
-    return storeMessage(botId, userId, content, filenames, [], authorize, markup);
+    return storeMessage(botId, userId, content, filenames, [], authorize, markup, emotion);
   } catch (err) {
     await Promise.allSettled(filenames.map(removeImage));
     throw err;

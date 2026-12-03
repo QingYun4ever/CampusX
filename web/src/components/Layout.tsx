@@ -34,6 +34,7 @@ import {
   User as UserIcon,
   Gamepad2,
   Bot,
+  HeartHandshake,
 } from 'lucide-react';
 import { api, NOTIFICATION_QUERY, type Board, type BoardDetail, type SiteStats, type User } from '../lib/api';
 import { CURRENT, hasUnseen } from '../lib/changelog';
@@ -108,6 +109,9 @@ function AccountMenuItems({ onDone }: { onDone: () => void }) {
       </Link>
       <Link to="/games" onClick={onDone} className="mobile-only">
         <Gamepad2 size={18} /> 小游戏
+      </Link>
+      <Link to="/companions" onClick={onDone} className="mobile-only">
+        <HeartHandshake size={18} /> 伙伴
       </Link>
       <Link to="/crystals" onClick={onDone}>
         <CrystalIcon size={18} /> 紫水晶
@@ -198,6 +202,7 @@ function Nav({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void
     ['/bookmarks', '书签', Bookmark],
     ['/market', '商场', Store],
     ['/games', '小游戏', Gamepad2],
+    ['/companions', '伙伴', HeartHandshake],
   ];
 
   return (
@@ -494,7 +499,9 @@ export function Layout() {
   const loc = useLocation();
   const dmChat = loc.pathname.startsWith('/messages/') || loc.pathname.startsWith('/groups/');
   // 吧里的文字频道（/b/吧/chat/频道）也是全屏聊天：不显示底部导航和发帖按钮，但不用私信的宽版布局
-  const inChat = dmChat || /^\/b\/[^/]+\/chat\//.test(loc.pathname);
+  // 伙伴页（/c/伙伴）也是全屏的，用宽版布局
+  const companion = loc.pathname.startsWith('/c/');
+  const inChat = dmChat || companion || /^\/b\/[^/]+\/chat\//.test(loc.pathname);
   const isDm = loc.pathname === '/messages' || dmChat;
   const qc = useQueryClient();
   /** 在吧里点发帖：带上吧和正在看的论坛频道 */
@@ -594,7 +601,7 @@ export function Layout() {
   return (
     <AccountSheetCtx.Provider value={() => setSheet(true)}>
       <div
-        className={`shell ${collapsed ? 'nav-collapsed' : ''} ${resizing ? 'resizing' : ''} ${isDm ? 'wide' : ''} ${inChat ? 'in-chat' : ''}`}
+        className={`shell ${collapsed ? 'nav-collapsed' : ''} ${resizing ? 'resizing' : ''} ${isDm || companion ? 'wide' : ''} ${inChat ? 'in-chat' : ''}`}
         style={{ '--nav-w': `${navW}px` } as CSSProperties}
       >
         <div className="nav-col" ref={navCol}>

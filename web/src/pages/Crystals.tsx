@@ -50,6 +50,8 @@ function entryText(e: CrystalEntry, tasks: Wallet['tasks']) {
     case 'pro': return '开通 / 续费校墙 Pro';
     case 'board': return `创建吧${e.ref ? `：${e.ref.split(':')[0]}` : ''}`;
     case 'makeup': return e.delta === 0 ? '补签（Pro 免费）' : '补签';
+    case 'rice': return '买饭（伙伴、Kirk 聊天用）';
+    case 'companion': return '你的伙伴被喂饭、陪聊的分成';
     case 'daily': return `每日任务：${DAILY_NAMES[e.ref.split('@')[0]] ?? e.ref}`;
     default: return e.kind;
   }
