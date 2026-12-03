@@ -29,7 +29,7 @@ import { assertCanInteract } from './serialize.ts';
 import { HttpError, parse } from './util.ts';
 import { checkUrl, FetchError, safeFetch } from './safe-fetch.ts';
 import { generate, getAssistantConfig } from './assistant.ts';
-import { bondChat, bondPrompt, bondXp, chatQuota, countChat, eatRice, LIVE2D_MODELS, refundRice } from './companions.ts';
+import { bondChat, bondPrompt, bondXp, chatQuota, countChat, eatRice, LIVE2D_MODELS, refundRice, uncountChat } from './companions.ts';
 import { getConfig as getModConfig } from './moderation.ts';
 import { storeBotMessage } from './routes/dm.ts';
 import { assertBotMayPost, createBotPost } from './routes/posts.ts';
@@ -681,18 +681,24 @@ async function aiReply(botId: number, userId: number) {
       : '',
     '规矩：用简体中文回答，简短自然，一般不超过 200 字；不确定的事直接说不知道，不要编造学校或论坛里的事；不帮忙抄作业、考试作弊；不输出违法、色情、暴力、歧视的内容；不要说自己是哪家公司的模型。',
   ].filter(Boolean).join('\n\n');
+  // 没回出东西：饭、免费次数、机器人的用量都退回
+  const undo = () => {
+    if (paid) refundRice(userId, botId);
+    uncountChat(userId, paid);
+    run('UPDATE bot_ai_usage SET n = MAX(0, n - 1) WHERE bot_id = $b AND user_id = $u AND day = $d', { b: botId, u: userId, d: day });
+  };
   const transcript = history.map((h) => `${h.sender_id === botId ? '你' : '同学'}：${h.content || '[图片]'}`).join('\n');
   let raw = '';
   try {
     raw = await generate(system, `下面是你和同学的私聊记录，请回复最后一条：\n\n${transcript}`, [], { ...getAssistantConfig() });
   } catch (e) {
-    if (paid) refundRice(userId, botId);
+    undo();
     throw e;
   }
   const { emotion, text } = splitEmotion(raw);
   const out = text.slice(0, 1500);
   if (!out) {
-    if (paid) refundRice(userId, botId);
+    undo();
     return;
   }
   await say(out, replies.live2d ? emotion : null);

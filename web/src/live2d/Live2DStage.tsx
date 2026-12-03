@@ -103,7 +103,8 @@ export const Live2DStage = forwardRef<Live2DHandle, {
       if (dead) return;
       const m = await L2D.Live2DModel.from(settings, { autoFocus: true, autoHitTest: false, checkMocConsistency: true, ticker: a.ticker });
       if (dead) {
-        m.destroy();
+        // 清理时 app 已经销毁，模型从已销毁的 ticker 上摘自己会抛错
+        quietly(() => m.destroy());
         return;
       }
       modelRef.current = m;
@@ -158,10 +159,18 @@ export const Live2DStage = forwardRef<Live2DHandle, {
       ro?.disconnect();
       io?.disconnect();
       document.removeEventListener('visibilitychange', onVis);
+      // 先销毁模型（它要从 app 的 ticker 上摘掉自己），再销毁 app。
+      // 顺序反了 ticker 已经清空，会抛错；清理阶段抛错会让整个页面白屏，所以都兜住。
+      const m = modelRef.current;
       modelRef.current = null;
+      if (m) {
+        quietly(() => m.parent?.removeChild(m));
+        quietly(() => m.destroy());
+      }
       if (app) {
-        app.destroy(true, { children: true });
+        const a = app;
         app = null;
+        quietly(() => a.destroy(true, { children: true }));
       }
     };
   }, [id, framing, info]);
@@ -173,6 +182,14 @@ export const Live2DStage = forwardRef<Live2DHandle, {
     </div>
   );
 });
+
+function quietly(f: () => unknown) {
+  try {
+    f();
+  } catch (e) {
+    console.warn('[live2d] cleanup', e);
+  }
+}
 
 /** 按取景放模型：角色的 from～to 段落在容器的 top～bottom 之间，水平居中 */
 function place(m: Model, w: number, h: number, info: ModelInfo, f: Framing) {

@@ -43,6 +43,7 @@ import { useEscape } from '../lib/escape';
 import { getNavCollapsed, getNavWidth, NAV_W, setNavCollapsed, setNavWidth } from '../lib/theme';
 import { useCompose, type ComposeOpts } from './compose';
 import { FollowButton } from './FollowButton';
+import { ErrorBoundary } from './ErrorBoundary';
 import { CrystalIcon } from './Crystal';
 import { Logo } from './Logo';
 import { preloadMarkdown } from './PostCard';
@@ -623,7 +624,7 @@ export function Layout() {
         </div>
         <main className="main-col">
           <div className="page" key={isDm ? '/messages' : loc.pathname.replace(/\/(followers|following)$/, '')}>
-            <Suspense fallback={<PostSkeleton n={3} />}><Outlet /></Suspense>
+            <ErrorBoundary><Suspense fallback={<PostSkeleton n={3} />}><Outlet /></Suspense></ErrorBoundary>
           </div>
         </main>
         <div className="side-col">

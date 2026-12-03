@@ -83,7 +83,7 @@ export default function CompanionPage() {
     return (
       <div className="cp-page">
         <header className="cp-head">
-          <button className="icon-btn" onClick={() => nav(-1)} aria-label="返回">
+          <button className="icon-btn" onClick={() => (window.history.state?.idx > 0 ? nav(-1) : nav('/companions'))} aria-label="返回">
             <ArrowLeft size={20} />
           </button>
         </header>
@@ -106,7 +106,7 @@ export default function CompanionPage() {
   return (
     <div className={`cp-page tab-${tab}`}>
       <header className="cp-head">
-        <button className="icon-btn" onClick={() => (window.history.length > 1 ? nav(-1) : nav('/companions'))} aria-label="返回">
+        <button className="icon-btn" onClick={() => (window.history.state?.idx > 0 ? nav(-1) : nav('/companions'))} aria-label="返回">
           <ArrowLeft size={20} />
         </button>
         <Link to={`/u/${c.username}`} className="cp-who">
@@ -325,9 +325,10 @@ function StageTab({ d, username, onRice, setBond }: { d: CompanionDetail; userna
     }
   };
 
-  const hit = async (area: string) => {
+  // 点到它就算摸摸（不少模型没有头部判定区；每天次数服务端限制）
+  const hit = async () => {
     stage.current?.poke();
-    if (area !== 'Head' && live2d && MODELS[live2d].tapGroup) return;
+    if (!d.bond.patsLeft) return;
     try {
       const r = await api<{ gained: number; bond: CompanionBond }>(`/companions/c/${username}/pat`, { method: 'POST' });
       setBond(r.bond);
@@ -352,9 +353,9 @@ function StageTab({ d, username, onRice, setBond }: { d: CompanionDetail; userna
     <div className="cp-stage">
       <div className={`cp-stage-art ${live2d ? '' : 'no-model'}`}>
         {live2d ? (
-          <Live2DStage ref={stage} model={live2d} framing="stage" onHit={(a) => void hit(a)} />
+          <Live2DStage ref={stage} model={live2d} framing="stage" onHit={() => void hit()} />
         ) : (
-          <button className="cp-avatar-stage" onClick={() => void hit('Head')} aria-label={`摸摸 ${c.displayName}`}>
+          <button className="cp-avatar-stage" onClick={() => void hit()} aria-label={`摸摸 ${c.displayName}`}>
             <Avatar src={c.avatar} name={c.displayName} size={148} />
           </button>
         )}

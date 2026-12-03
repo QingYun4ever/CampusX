@@ -133,7 +133,8 @@ export function buyRice(userId: number, body: z.infer<typeof buyRiceSchema>) {
   const pack = RICE_PACKS[body.pack];
   if (pack.price !== body.price) throw new HttpError(409, '价格变了，请刷新后再买');
   const id = addRice(userId, pack.n, 'buy');
-  spend(userId, 'rice', String(id), pack.price);
+  // rice_log 的 id 可能被复用（删用户会级联删记录），流水编号再带上时间，保证不撞
+  spend(userId, 'rice', `${id}@${now()}`, pack.price);
   return { rice: riceOf(userId) };
 }
 
@@ -151,7 +152,7 @@ export function eatRice(userId: number, kind: 'chat' | 'kirk' | 'feed', botId: n
     const owner = get<{ owner_id: number }>('SELECT owner_id FROM bots WHERE user_id = $b', { b: botId })?.owner_id;
     if (owner && owner !== userId) {
       const today = sumToday(owner, 'companion', dayOf(now()));
-      if (today < OWNER_SHARE.dailyCap) record(owner, 'companion', `rice:${logId}`, Math.min(OWNER_SHARE.perRice, OWNER_SHARE.dailyCap - today));
+      if (today < OWNER_SHARE.dailyCap) record(owner, 'companion', `rice:${logId}@${now()}`, Math.min(OWNER_SHARE.perRice, OWNER_SHARE.dailyCap - today));
     }
   }
   return true;
@@ -174,6 +175,14 @@ export function countChat(userId: number, paid: boolean) {
   run(
     `INSERT INTO ai_daily (user_id, day, chat_free, chat_paid) VALUES ($u, $d, $f, $p)
      ON CONFLICT DO UPDATE SET chat_free = chat_free + $f, chat_paid = chat_paid + $p`,
+    { u: userId, d: dayOf(now()), f: paid ? 0 : 1, p: paid ? 1 : 0 },
+  );
+}
+
+/** 没回出东西：把这一句的额度（免费次数或付费计数）还回去 */
+export function uncountChat(userId: number, paid: boolean) {
+  run(
+    'UPDATE ai_daily SET chat_free = MAX(0, chat_free - $f), chat_paid = MAX(0, chat_paid - $p) WHERE user_id = $u AND day = $d',
     { u: userId, d: dayOf(now()), f: paid ? 0 : 1, p: paid ? 1 : 0 },
   );
 }
