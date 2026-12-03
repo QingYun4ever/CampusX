@@ -1,5 +1,5 @@
 /**
- * 饭碗：用紫水晶买饭。和 AI 聊天（伙伴、Kirk）的免费次数用完以后，一碗饭聊一句；也能在小屋里喂伙伴。
+ * 饭碗：用紫水晶买饭。和 AI 聊天（伙伴、Kirk）的免费次数用完以后，一碗饭聊一句。
  */
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -55,7 +55,7 @@ export function RiceModal({ onClose }: { onClose: () => void }) {
             </span>
           </div>
           <p className="rice-tip">
-            每天和伙伴聊天有免费次数，用完以后<b>一碗饭聊一句</b>；问 Kirk 也一样。也可以去伙伴的小屋里喂它，涨亲密度。
+            每天和伙伴聊天有免费次数，用完以后<b>一碗饭聊一句</b>；问 Kirk 也一样。
           </p>
           <div className="rice-quota">
             <div>

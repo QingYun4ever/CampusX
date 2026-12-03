@@ -11,6 +11,12 @@ import { kirkUsage } from '../assistant.ts';
 import { get } from '../db.ts';
 import { HttpError } from '../util.ts';
 
+/** 小屋（喂饭、布置）还在测试，只开放给管理员 */
+const roomTester = (req: FastifyRequest) => {
+  const user = me(req);
+  if (user.role !== 'admin') throw new HttpError(403, '小屋还没开放');
+  return user;
+};
 const nameOf = (req: FastifyRequest) => (req.params as { username: string }).username;
 const quotaConfig = () => {
   const s = getBotSiteConfig();
@@ -58,11 +64,13 @@ export async function companionRoutes(app: FastifyInstance) {
   app.post('/companions/c/:username/pat', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
     tx(() => pat(me(req), nameOf(req))));
 
-  app.post('/companions/c/:username/feed', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
-    tx(() => feed(me(req), nameOf(req))));
+  app.post('/companions/c/:username/feed', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+    const user = roomTester(req);
+    return tx(() => feed(user, nameOf(req)));
+  });
 
   app.put('/companions/c/:username/room', async (req) => {
-    const user = me(req);
+    const user = roomTester(req);
     const body = parse(roomSchema, req.body);
     return tx(() => setRoom(user, nameOf(req), body));
   });

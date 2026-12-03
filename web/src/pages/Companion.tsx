@@ -36,7 +36,10 @@ const isEmotion = (e: unknown): e is Emotion => typeof e === 'string' && (EMOTIO
 export default function CompanionPage() {
   const { username = '' } = useParams();
   const [params, setParams] = useSearchParams();
-  const tab = (TABS.find((t) => t.id === params.get('t'))?.id ?? 'stage') as Tab;
+  const me = useMe();
+  // 小屋还在测试，只有管理员能看到
+  const tabs = me.role === 'admin' ? TABS : TABS.filter((t) => t.id !== 'room');
+  const tab = (tabs.find((t) => t.id === params.get('t'))?.id ?? 'stage') as Tab;
   const nav = useNavigate();
   const qc = useQueryClient();
   const [riceOpen, setRiceOpen] = useState(false);
@@ -126,7 +129,7 @@ export default function CompanionPage() {
         </button>
       </header>
       <nav className="cp-tabs" role="tablist">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.id}
             role="tab"

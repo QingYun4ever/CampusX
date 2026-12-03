@@ -47,7 +47,7 @@ export default function Companions() {
         }
       />
       <p className="cps-intro muted">
-        和同学们做的 AI 伙伴聊天，摸摸头、喂喂饭，一起慢慢变熟。每天有免费聊天次数，用完了可以用紫水晶买饭接着聊。
+        和同学们做的 AI 伙伴聊天，摸摸头，一起慢慢变熟。每天有免费聊天次数，用完了可以用紫水晶买饭接着聊。
       </p>
 
       {!!mine.data?.items.length && (
